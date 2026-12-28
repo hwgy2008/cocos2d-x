@@ -3,6 +3,7 @@
 #include <spine/SpineInternals.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -90,6 +91,15 @@ namespace spine {
 				return difference.isEmpty();
 			}
 
+			typedef std::array<float, 14> InactiveState;
+
+			/// The state that an inactive bone keeps and that still has an effect. Inactive bones are not computed any more and stay where they were,
+			/// but active bones below them still depend on that position. spine-cpp does not reset them before computing, so constraints go on from
+			/// the last local state.
+			InactiveState getInactiveState(Bone &bone) {
+				return {{bone.getA(), bone.getB(), bone.getC(), bone.getD(), bone.getWorldX(), bone.getWorldY(), bone.getAX(), bone.getAY(), bone.getAppliedRotation(), bone.getAScaleX(), bone.getAScaleY(), bone.getAShearX(), bone.getAShearY(), bone.isAppliedValid() ? 1.f : 0.f}};
+			}
+
 			template<class Rule>
 			bool hasSameBones(Vector<Bone *> &a, Vector<Bone *> &b) {
 				for (size_t i = 0; i < a.size(); i++) {
@@ -106,24 +116,8 @@ namespace spine {
 					difference.add(boneX.getData().getTransformMode(), boneY.getData().getTransformMode());
 					difference.add(boneX.isActive(), boneY.isActive());
 					if (Rule::IS_EXACT && !boneX.isActive()) {
-						// Inactive bones are not computed any more and stay where they were, but active bones below them still depend on that
-						// position.
-						auto &p = boneX, &q = boneY;
-						difference.add(p.getA(), q.getA());
-						difference.add(p.getB(), q.getB());
-						difference.add(p.getC(), q.getC());
-						difference.add(p.getD(), q.getD());
-						difference.add(p.getWorldX(), q.getWorldX());
-						difference.add(p.getWorldY(), q.getWorldY());
-						// spine-cpp does not reset inactive bones before computing, so constraints go on from the last local state.
-						difference.add(boneX.getAX(), boneY.getAX());
-						difference.add(boneX.getAY(), boneY.getAY());
-						difference.add(boneX.getAppliedRotation(), boneY.getAppliedRotation());
-						difference.add(boneX.getAScaleX(), boneY.getAScaleX());
-						difference.add(boneX.getAScaleY(), boneY.getAScaleY());
-						difference.add(boneX.getAShearX(), boneY.getAShearX());
-						difference.add(boneX.getAShearY(), boneY.getAShearY());
-						difference.add(boneX.isAppliedValid(), boneY.isAppliedValid());
+						const InactiveState p = getInactiveState(boneX), q = getInactiveState(boneY);
+						for (size_t k = 0; k < p.size(); k++) difference.add(p[k], q[k]);
 					}
 					if (!difference.isEmpty()) return false;
 				}
@@ -251,6 +245,15 @@ namespace spine {
 					for (size_t end = k + static_cast<size_t>(weights[k]) + 1; ++k < end;) isFound = isFound || !bones[weights[k]]->isActive();
 			}
 			return isFound;
+		}
+
+		void getInactiveBones(Skeleton &skeleton, std::vector<float> &state) {
+			state.clear();
+			for (size_t i = 0; i < skeleton.getBones().size(); i++) {
+				if (skeleton.getBones()[i]->isActive()) continue;
+				const InactiveState values = getInactiveState(*skeleton.getBones()[i]);
+				state.insert(state.end(), values.begin(), values.end());
+			}
 		}
 
 		bool isUndeformed(Attachment *attachment, Vector<float> &deform) {

@@ -102,7 +102,8 @@ namespace spine {
 		private:
 			struct Worker;
 
-			void shareEqualPoses(std::vector<DrawRequest> &requests);
+			/// Splits the requests: _owners are computed directly. _followers may have the same pose as one of the _owners, so they wait for it.
+			void groupByPose(std::vector<DrawRequest> &requests);
 			/// microseconds is the estimated total time. If it is too short, it is not worth to use other threads.
 			void forEach(int count, float microseconds, const std::function<void(int worker, int index)> &job);
 			void process(Worker &worker, std::vector<DrawRequest> &requests, int index, unsigned int frameId);
@@ -114,15 +115,14 @@ namespace spine {
 			Statistics _statistics;
 
 			/// These are only meaningful during run and kept to avoid allocating again.
-			/// Which request the result of every request is taken from, -1 means that it is computed
+			/// Which request the pose of every request is compared with, -1 means none. After it was processed, 0 or more means that it uses the
+			/// result of that one.
 			std::vector<int> _sharedWith;
+			/// Whether others are compared with it
+			std::vector<char> _isCompared;
 			std::vector<int> _owners, _followers;
-			/// Requests that may have the same pose as another: rough identifier, index
+			/// Requests that may be shared: rough identifier, index
 			std::vector<std::pair<uint64_t, int>> _candidates;
-			/// Requests whose pose updates have to be applied before comparing
-			std::vector<int> _posing;
-			/// Two requests to compare: the representative and one that may be equal to it
-			std::vector<std::pair<int, int>> _comparisons;
 		};
 	}
 }

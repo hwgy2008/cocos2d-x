@@ -31,7 +31,7 @@ namespace spine {
 	}
 
 	bool SkinnedMethod::draw(Renderer *renderer, const Mat4 &transform, uint32_t transformFlags, unsigned int frame) {
-		// The pose decides which slots are drawn. Some constraints even change attachments along with the world transform, so both are computed first.
+		// The pose decides which slots are drawn, so it is computed first.
 		computePose(frame);
 		setReason(findMesh(frame));
 		if (getReason() != PlayReason::None) return false;

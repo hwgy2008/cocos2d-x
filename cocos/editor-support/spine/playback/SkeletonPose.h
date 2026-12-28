@@ -32,6 +32,11 @@ namespace spine {
 		/// in advance.
 		bool dependsOnInactiveBones(Skeleton &skeleton);
 
+		/// The state that all inactive bones keep, empty if there are none. Of everything that hasSamePose compares, only this can be changed by
+		/// computing the world transform, because a constraint may affect an inactive bone. If it is the same before and after, a skeleton whose
+		/// world transform was computed can still be compared with one where it was not.
+		void getInactiveBones(Skeleton &skeleton, std::vector<float> &state);
+
 		/// The deformed shape is exactly the one without deformation. After an animation with deformation was mixed out, spine-cpp does not clear it
 		/// but leaves the values of the original shape.
 		bool isUndeformed(Attachment *attachment, Vector<float> &deform);

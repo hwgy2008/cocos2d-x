@@ -20,10 +20,6 @@ namespace spine {
 	namespace playback {
 
 		namespace {
-			// If the rough identifier is the same but the poses all differ, a request is compared with this many at most. Otherwise the number of
-			// comparisons would grow with the square.
-			const int MAX_POSES_PER_HINT = 8;
-
 			float estimateMicroseconds(const DrawRequest &request) {
 				if (request.result && request.result->microseconds > 0) return request.result->microseconds;
 				// The cost per bone or slot in microseconds. It varies a lot between skeletons, so it is only used the first time.
@@ -32,9 +28,6 @@ namespace spine {
 
 			// About how long an animation is sampled in a frame, see AnimationSampler::getCountPerFrame. Only used to decide on the number of threads.
 			const float SAMPLER_MICROSECONDS = 500;
-
-			// The time of applying pose updates, comparing poses and copying world transforms, relative to the whole computation
-			const float POSE_RATIO = 0.4f, COMPARE_RATIO = 0.05f, COPY_WORLD_RATIO = 0.05f;
 
 			/// Everything apart from the pose that decides about the result
 			typedef std::array<uint32_t, 7> InputBits;
@@ -57,6 +50,8 @@ namespace spine {
 			DrawListBuilder builder;
 			FrameArena arena;
 			SkeletonClipping clipper;
+			/// The state of the inactive bones before and after computing the world transform
+			std::vector<float> inactiveBefore, inactiveAfter;
 		};
 
 		DrawScheduler::DrawScheduler(int threadCount) : _threadCount(std::max(threadCount, 1)) {
@@ -81,25 +76,20 @@ namespace spine {
 
 		void DrawScheduler::run(std::vector<DrawRequest> &requests, const std::vector<AnimationSampler *> &samplers, unsigned int frameId) {
 			const int count = static_cast<int>(requests.size());
+			_sharedWith.assign(count, -1);
+			_isCompared.assign(count, 0);
 			if (count == 1 && samplers.empty()) {
 				// With one thread, every skeleton is computed separately. That saves the steps below, which prepare several skeletons.
 				(requests[0].cached ? _statistics.cached : _statistics.computed)++;
 				process(*_workers[0], requests, 0, frameId);
 				return;
 			}
-			_sharedWith.assign(count, -1);
-			if (count > 1) shareEqualPoses(requests);
-
-			_owners.clear();
-			_followers.clear();
-			for (int i = 0; i < count; i++) (_sharedWith[i] < 0 ? _owners : _followers).push_back(i);
-			for (int i : _owners) (requests[i].cached ? _statistics.cached : _statistics.computed)++;
-			_statistics.shared += _followers.size();
+			groupByPose(requests);
 
 			float ownersCost = 0, followersCost = 0;
 			for (int i : _owners) ownersCost += estimateMicroseconds(requests[i]);
 			ownersCost += samplers.size() * SAMPLER_MICROSECONDS;
-			for (int i : _followers) followersCost += estimateMicroseconds(requests[i]) * COPY_WORLD_RATIO;
+			for (int i : _followers) followersCost += estimateMicroseconds(requests[i]);
 
 			const int samplerCount = static_cast<int>(samplers.size());
 			// The large ones first, so that no thread is left alone with a large one at the end. The order has no effect on the result.
@@ -109,13 +99,11 @@ namespace spine {
 				if (i < samplerCount) samplers[i]->run(_workers[worker]->builder, samplers[i]->getCountPerFrame());
 				else process(*_workers[worker], requests, _owners[i - samplerCount], frameId);
 			});
-			forEach(static_cast<int>(_followers.size()), followersCost, [&](int, int i) {
-				DrawRequest &follower = requests[_followers[i]];
-				const DrawRequest &owner = requests[_sharedWith[_followers[i]]];
-				copyWorldTransform(*owner.input.skeleton, *follower.input.skeleton);
-				follower.worldReady = true;
-				*follower.result = *owner.result;
-			});
+			// Applying the animation, comparing and then copying or computing is all done in one go. In several passes, every pass would have to
+			// read the skeletons into the processor cache again, which is slower than computing all of them.
+			forEach(static_cast<int>(_followers.size()), followersCost, [&](int worker, int i) { process(*_workers[worker], requests, _followers[i], frameId); });
+
+			for (int i = 0; i < count; i++) (requests[i].cached ? _statistics.cached : _sharedWith[i] < 0 ? _statistics.computed : _statistics.shared)++;
 		}
 
 		void DrawScheduler::forEach(int count, float microseconds, const std::function<void(int worker, int index)> &job) {
@@ -148,9 +136,29 @@ namespace spine {
 				return;
 			}
 			if (request.updateWorld && !request.worldReady) {
-				request.pose->apply(*request.input.skeleton);
-				request.world->update(*request.input.skeleton);
+				Skeleton &skeleton = *request.input.skeleton;
+				request.pose->apply(skeleton);
+				if (_sharedWith[index] >= 0) {
+					const DrawRequest &owner = requests[_sharedWith[index]];
+					if (_isCompared[_sharedWith[index]] && getInputBits(owner) == getInputBits(request) && hasSamePose(*owner.input.skeleton, skeleton)) {
+						copyWorldTransform(*owner.input.skeleton, skeleton);
+						request.worldReady = true;
+						// Each keeps its own time, copying is faster than computing.
+						const float microseconds = request.result->microseconds;
+						*request.result = *owner.result;
+						request.result->microseconds = microseconds;
+						finishTiming();
+						return;
+					}
+					_sharedWith[index] = -1;
+				}
+				if (_isCompared[index]) getInactiveBones(skeleton, worker.inactiveBefore);
+				request.world->update(skeleton);
 				request.worldReady = true;
+				if (_isCompared[index] && worker.inactiveBefore.size()) {
+					getInactiveBones(skeleton, worker.inactiveAfter);
+					_isCompared[index] = !std::memcmp(worker.inactiveBefore.data(), worker.inactiveAfter.data(), worker.inactiveBefore.size() * sizeof(float));
+				}
 			}
 			if (!request.draw) return;
 			DrawResult &result = *request.result;
@@ -165,54 +173,32 @@ namespace spine {
 			finishTiming();
 		}
 
-		void DrawScheduler::shareEqualPoses(std::vector<DrawRequest> &requests) {
+		void DrawScheduler::groupByPose(std::vector<DrawRequest> &requests) {
+			_owners.clear();
+			_followers.clear();
 			_candidates.clear();
 			for (size_t i = 0; i < requests.size(); i++) {
 				DrawRequest &request = requests[i];
-				if (!request.shareable || !request.updateWorld || !request.draw) continue;
+				if (!request.shareable || !request.updateWorld || !request.draw) {
+					_owners.push_back(static_cast<int>(i));
+					continue;
+				}
 				// If the color or other inputs differ, nothing can be shared. Separating them early saves comparing the poses.
 				for (uint32_t word : getInputBits(request)) request.poseHint = (request.poseHint ^ word) * 0x9E3779B97F4A7C15ull;
 				_candidates.push_back(std::make_pair(request.poseHint, static_cast<int>(i)));
 			}
 			std::sort(_candidates.begin(), _candidates.end());
 
-			// If another request has the same identifier, the pose updates have to be applied before comparing. For the others that is done along with
-			// the world transform.
-			_posing.clear();
-			float posingCost = 0;
-			for (size_t i = 0; i < _candidates.size(); i++) {
-				const uint64_t hint = _candidates[i].first;
-				if ((i == 0 || _candidates[i - 1].first != hint) && (i + 1 == _candidates.size() || _candidates[i + 1].first != hint)) continue;
-				_posing.push_back(_candidates[i].second);
-				posingCost += estimateMicroseconds(requests[_candidates[i].second]) * POSE_RATIO;
-			}
-			forEach(static_cast<int>(_posing.size()), posingCost, [&](int, int i) {
-				const DrawRequest &request = requests[_posing[i]];
-				request.pose->apply(*request.input.skeleton);
-			});
-
-			// In every round, the first of a group with the same rough identifier represents it and the others are compared with it. Those that do not
-			// match are left for the next round.
-			for (int round = 0; round < MAX_POSES_PER_HINT; round++) {
-				_comparisons.clear();
-				float cost = 0;
-				const std::pair<uint64_t, int> *owner = nullptr;
-				for (const std::pair<uint64_t, int> &current : _candidates) {
-					if (!owner || owner->first != current.first) {
-						owner = &current;
-						continue;
-					}
-					_comparisons.push_back(std::make_pair(owner->second, current.second));
-					cost += estimateMicroseconds(requests[current.second]) * COMPARE_RATIO;
-				}
-				if (_comparisons.empty()) return;
-				forEach(static_cast<int>(_comparisons.size()), cost, [&](int, int i) {
-					const DrawRequest &a = requests[_comparisons[i].first], &b = requests[_comparisons[i].second];
-					if (getInputBits(a) == getInputBits(b) && hasSamePose(*a.input.skeleton, *b.input.skeleton)) _sharedWith[_comparisons[i].second] = _comparisons[i].first;
-				});
-				_candidates.clear();
-				for (const std::pair<int, int> &comparison : _comparisons)
-					if (_sharedWith[comparison.second] < 0) _candidates.push_back(std::make_pair(requests[comparison.second].poseHint, comparison.second));
+			// The first of a group with the same rough identifier is computed first, and the others are only compared with it. The identifier already
+			// separates skeleton data, skin, animation and time, so only changes by the game are left. To compare those with all others of the group
+			// would take longer than it saves.
+			for (size_t i = 0, first = 0; i < _candidates.size(); i++) {
+				if (_candidates[i].first != _candidates[first].first) first = i;
+				const int index = _candidates[i].second, owner = _candidates[first].second;
+				(i == first ? _owners : _followers).push_back(index);
+				if (i == first) continue;
+				_sharedWith[index] = owner;
+				_isCompared[owner] = 1;
 			}
 		}
 	}
