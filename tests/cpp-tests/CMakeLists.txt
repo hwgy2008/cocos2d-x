@@ -139,6 +139,14 @@ list(APPEND GAME_HEADER
      Classes/Texture2dTest/Texture2dTest.h
      Classes/TerrainTest/TerrainTest.h
      Classes/controller.h
+     Classes/GoldenRunner.h
+     Classes/RenderFuzz.h
+     Classes/OperationBench.h
+     Classes/InputCheck.h
+     Classes/RenderRegression.h
+     Classes/SpineRegression.h
+     Classes/ExecutorRules.h
+     Classes/RestoredTest.h
      Classes/TransitionsTest/TransitionsTest.h
      Classes/TextureCacheTest/TextureCacheTest.h
      Classes/MotionStreakTest/MotionStreakTest.h
@@ -157,7 +165,7 @@ list(APPEND GAME_HEADER
      Classes/ReleasePoolTest/ReleasePoolTest.h
      Classes/InputTest/MouseTest.h
      Classes/SpineTest/SpineTest.h
-    #  Classes/Scene3DTest/Scene3DTest.h
+     Classes/Scene3DTest/Scene3DTest.h
      Classes/ParticleTest/ParticleTest.h
      Classes/EffectsTest/EffectsTest.h
      Classes/UITest/UITest.h
@@ -285,7 +293,7 @@ list(APPEND GAME_SOURCE
      Classes/ShaderTest/ShaderTest.cpp
      Classes/ShaderTest/ShaderTest2.cpp
      Classes/SpineTest/SpineTest.cpp
-    #  Classes/Scene3DTest/Scene3DTest.cpp
+     Classes/Scene3DTest/Scene3DTest.cpp
      Classes/Sprite3DTest/DrawNode3D.cpp
      Classes/Sprite3DTest/Sprite3DTest.cpp
      Classes/SpritePolygonTest/SpritePolygonTest.cpp
@@ -332,6 +340,15 @@ list(APPEND GAME_SOURCE
      Classes/ZwoptexTest/ZwoptexTest.cpp
      Classes/SpriteFrameCacheTest/SpriteFrameCacheTest.cpp
      Classes/controller.cpp
+     Classes/GoldenRunner.cpp
+     ../backend-tests/VKChecker.cpp
+     Classes/RenderFuzz.cpp
+     Classes/OperationBench.cpp
+     Classes/InputCheck.cpp
+     Classes/RenderRegression.cpp
+     Classes/SpineRegression.cpp
+     Classes/ExecutorRules.cpp
+     Classes/RestoredTest.cpp
      Classes/ZipTest/ZipTests.cpp
      )
 
@@ -395,6 +412,12 @@ else()
 endif()
 
 target_link_libraries(${APP_NAME} cocos2d)
+# reaches into the engine, whose internal headers are C++20
+if(MSVC)
+    set_source_files_properties(Classes/RenderRegression.cpp Classes/ExecutorRules.cpp PROPERTIES COMPILE_OPTIONS /std:c++20 SKIP_PRECOMPILE_HEADERS ON)
+elseif(ANDROID)
+    set_source_files_properties(Classes/RenderRegression.cpp Classes/ExecutorRules.cpp PROPERTIES COMPILE_OPTIONS -std=gnu++20 SKIP_PRECOMPILE_HEADERS ON)
+endif()
 target_include_directories(${APP_NAME}
         PRIVATE Classes
 )
@@ -420,9 +443,14 @@ elseif(WINDOWS)
     cocos_copy_target_dll(${APP_NAME})
 endif()
 
+# It looks into the engine, which needs a newer language than the tests.
+set_source_files_properties(../backend-tests/VKChecker.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/std:c++20,-std=c++20>")
+
 if(LINUX OR WINDOWS)
     cocos_get_resource_path(APP_RES_DIR ${APP_NAME})
     cocos_copy_target_res(${APP_NAME} LINK_TO ${APP_RES_DIR} FOLDERS ${GAME_RES_FOLDER})
+    cocos_build_shaders(${APP_NAME} OUTPUT ${APP_RES_DIR} FOLDERS ${GAME_RES_FOLDER})
 endif()
 
 if(${CMAKE_VERSION} VERSION_GREATER "3.16.0")

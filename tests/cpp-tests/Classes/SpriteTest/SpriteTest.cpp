@@ -938,6 +938,19 @@ void SpriteZVertex::onExit()
     SpriteTestDemo::onExit();
 }
 
+namespace {
+/** Drops transparent pixels, so that they do not hide what is behind them. */
+void useAlphaTest(Node* node)
+{
+    auto program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR_ALPHA_TEST);
+    auto programState = new backend::ProgramState(program);
+    const float threshold = 0.0f;
+    programState->setUniform(programState->getUniformLocation("u_alpha_value"), &threshold, sizeof(threshold));
+    node->setProgramState(programState);
+    programState->release();
+}
+}
+
 SpriteZVertex::SpriteZVertex()
 {
     //
@@ -952,15 +965,6 @@ SpriteZVertex::SpriteZVertex()
     //
     // Configure shader to mimic glAlphaTest
     //
-//    auto alphaTestShader = GLProgramCache::getInstance()->getGLProgram(GLProgram::SHADER_NAME_POSITION_TEXTURE_ALPHA_TEST);
-//    GLint alphaValueLocation = glGetUniformLocation(alphaTestShader->getProgram(), GLProgram::UNIFORM_NAME_ALPHA_TEST_VALUE);
-//
-//    // set alpha test value
-//    // NOTE: alpha test shader is hard-coded to use the equivalent of a glAlphaFunc(GL_GREATER) comparison
-//    if (getGLProgram())
-//    {
-//        getGLProgram()->setUniformLocationWith1f(alphaValueLocation, 0.0f);
-//    }
 
     
     _dir = 1;
@@ -982,7 +986,7 @@ SpriteZVertex::SpriteZVertex()
         auto sprite = Sprite::create("Images/grossini_dance_atlas.png", Rect(85*0, 121*1, 85, 121));
         sprite->setPosition( Vec2((i+1)*step, s.height/2) );
         sprite->setPositionZ( 10 + i*40 );
-//        sprite->setGLProgram(alphaTestShader);
+        useAlphaTest(sprite);
         node->addChild(sprite, 0);
         
     }
@@ -992,7 +996,7 @@ SpriteZVertex::SpriteZVertex()
         auto sprite = Sprite::create("Images/grossini_dance_atlas.png", Rect(85*1, 121*0, 85, 121));
         sprite->setPosition( Vec2( (i+1)*step, s.height/2) );
         sprite->setPositionZ( 10 + (10-i)*40 );
-//        sprite->setGLProgram(alphaTestShader);
+        useAlphaTest(sprite);
         node->addChild(sprite, 0);
     }
 
@@ -1009,11 +1013,6 @@ std::string SpriteZVertex::subtitle() const
     return "openGL Z vertex";
 }
 
-//------------------------------------------------------------------
-//
-// SpriteBatchNodeZVertex
-//
-//------------------------------------------------------------------
 
 void SpriteBatchNodeZVertex::onEnter()
 {
@@ -1042,15 +1041,9 @@ SpriteBatchNodeZVertex::SpriteBatchNodeZVertex()
     //
     // Configure shader to mimic glAlphaTest
     //
-//    auto alphaTestShader = GLProgramCache::getInstance()->getGLProgram(GLProgram::SHADER_NAME_POSITION_TEXTURE_ALPHA_TEST);
-//    GLint alphaValueLocation = glGetUniformLocation(alphaTestShader->getProgram(), GLProgram::UNIFORM_NAME_ALPHA_TEST_VALUE);
 
     // set alpha test value
     // NOTE: alpha test shader is hard-coded to use the equivalent of a glAlphaFunc(GL_GREATER) comparison
-//    if (getGLProgram())
-//    {
-//        getGLProgram()->setUniformLocationWith1f(alphaValueLocation, 0.0f);
-//    }
 
     auto s = Director::getInstance()->getWinSize();
     float step = s.width/12;
@@ -1063,7 +1056,7 @@ SpriteBatchNodeZVertex::SpriteBatchNodeZVertex()
     batch->setAnchorPoint( Vec2::ANCHOR_MIDDLE);
     batch->setPosition( Vec2(s.width/2, s.height/2));
     
-//    batch->setGLProgram(alphaTestShader);
+    useAlphaTest(batch);
     addChild(batch, 0, kTagSpriteBatchNode);        
     
     for(int i=0;i<5;i++) 

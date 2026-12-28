@@ -31,6 +31,7 @@
 
 #include "2d/CCFont.h"
 
+#include <array>
 #include <string>
 #include <ft2build.h>
 
@@ -85,6 +86,7 @@ private:
     FT_Library getFTLibrary();
     
     int getHorizontalKerningForChars(uint64_t firstChar, uint64_t secondChar) const;
+    int findHorizontalKerningForChars(uint64_t firstChar, uint64_t secondChar) const;
     unsigned char* getGlyphBitmapWithOutline(uint64_t code, FT_BBox &bbox);
 
     void setGlyphCollection(GlyphCollection glyphs, const char* customGlyphs = nullptr);
@@ -102,6 +104,15 @@ private:
 
     GlyphCollection _usedGlyphs;
     std::string _customGlyphs;
+
+    // Texts that change all the time, like a score, consist of the same few pairs of characters.
+    struct KerningPair
+    {
+        uint64_t firstChar = 0;
+        uint64_t secondChar = 0;
+        int kerning = 0;
+    };
+    mutable std::array<KerningPair, 128> _kerningPairs;
 };
 
 /// @endcond

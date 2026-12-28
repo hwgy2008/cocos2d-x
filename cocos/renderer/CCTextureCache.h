@@ -36,6 +36,7 @@ THE SOFTWARE.
 #include <string>
 #include <unordered_map>
 #include <functional>
+#include <vector>
 
 #include "base/CCRef.h"
 #include "renderer/CCTexture2D.h"
@@ -205,21 +206,19 @@ private:
 public:
 protected:
     struct AsyncStruct;
+    /** Returns whether nothing is left to upload before the texture can be used. */
+    bool uploadImage(AsyncStruct* asyncStruct, size_t maxBytes);
     
-    std::thread* _loadingThread;
+    std::vector<std::thread> _loadingThreads;
 
-    std::deque<AsyncStruct*> _asyncStructQueue;
-    std::deque<AsyncStruct*> _requestQueue;
-    std::deque<AsyncStruct*> _responseQueue;
+    std::deque<AsyncStruct*> _asyncStructQueue; ///< All requests in their order, for the thread of the game only.
+    std::deque<AsyncStruct*> _requestQueue;     ///< Those no loading thread has taken yet, locked by _requestMutex.
 
     std::mutex _requestMutex;
-    std::mutex _responseMutex;
-    
     std::condition_variable _sleepCondition;
 
-    bool _needQuit;
-
-    int _asyncRefCount;
+    bool _needQuit = false;     ///< locked by _requestMutex
+    size_t _loadedBytes = 0;    ///< Of images that wait for being made textures, locked by _requestMutex.
 
     std::unordered_map<std::string, Texture2D*> _textures;
 
@@ -274,6 +273,12 @@ public:
     static void addImage(Texture2D *tt, Image *image);
     static void removeTexture(Texture2D *t);
     static void reloadAllTextures();
+    /** Keeps a copy of what was drawn to the texture, which no file has. Call before the graphics context can get lost. */
+    static void saveRenderTarget(Texture2D* texture);
+    /** Does so for every texture with Texture2D::isRenderTarget(). See Renderer::prepareForBackground(). */
+    static void saveRenderTargets();
+    /** Frees these copies again. */
+    static void releaseSavedRenderTargets();
 
 public:
     static std::list<VolatileTexture*> _textures;
@@ -285,6 +290,7 @@ public:
 
 private:
     static void reloadTexture(Texture2D* texture, const std::string& filename, backend::PixelFormat pixelFormat);
+    static std::unordered_map<Texture2D*, std::list<VolatileTexture*>::iterator> _positions; ///< In _textures.
 };
 
 #endif

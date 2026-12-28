@@ -27,6 +27,7 @@ THE SOFTWARE.
 ****************************************************************************/
 #pragma once
 
+#include <array>
 #include <stack>
 #include <thread>
 #include <chrono>
@@ -362,6 +363,11 @@ public:
      */
     void purgeCachedData();
 
+    /** Gives back memory the engine does not need at the moment and dispatches EVENT_MEMORY_LOW. Nothing that is shown changes.
+     * The engine calls it when the system runs out of memory.
+     */
+    void freeUnusedMemory();
+
 	/** Sets the default values based on the Configuration info. */
     void setDefaultValues();
 
@@ -456,6 +462,21 @@ public:
      */
     void pushMatrix(MATRIX_STACK_TYPE type);
 
+    /**
+     * Puts a matrix on top of the specified matrix stack. Does the same as pushMatrix(type) followed by loadMatrix(type, mat).
+     * @js NA
+     * @lua NA
+     */
+    void pushMatrix(MATRIX_STACK_TYPE type, const Mat4& mat);
+
+    /**
+     * Gets a number that stands for the values of the current projection matrix. Never 0. As long as it is the same, the
+     * matrix is the same.
+     * @js NA
+     * @lua NA
+     */
+    uint32_t getProjectionId();
+
     /** Pops the top matrix of the specified type of matrix stack.
      * @js NA
      */
@@ -542,6 +563,15 @@ protected:
     std::stack<Mat4> _modelViewMatrixStack;
     std::stack<Mat4> _textureMatrixStack;
     std::stack<Mat4> _projectionMatrixStack;
+
+    struct KnownProjection
+    {
+        Mat4 matrix;
+        uint32_t id = 0;
+    };
+    std::array<KnownProjection, 8> _knownProjections;
+    uint32_t _projectionId = 0; ///< Id of the top of _projectionMatrixStack, 0 while it is not determined.
+    uint32_t _lastProjectionId = 0;
 
     /** Scheduler associated with this director
      @since v2.0

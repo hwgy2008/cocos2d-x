@@ -31,6 +31,8 @@
 #include "platform/android/jni/Java_org_cocos2dx_lib_Cocos2dxHelper.h"
 #endif
 #include "2d/CCFontFreeType.h"
+#include "2d/CCLabel.h"
+#include "base/CCRefPtr.h"
 #include "base/ccUTF8.h"
 #include "base/CCDirector.h"
 #include "base/CCEventListenerCustom.h"
@@ -41,8 +43,8 @@ NS_CC_BEGIN
 
 const int FontAtlas::CacheTextureWidth = 512;
 const int FontAtlas::CacheTextureHeight = 512;
-const char* FontAtlas::CMD_PURGE_FONTATLAS = "__cc_PURGE_FONTATLAS";
-const char* FontAtlas::CMD_RESET_FONTATLAS = "__cc_RESET_FONTATLAS";
+const char* FontAtlas::CMD_PURGE_FONTATLAS = EVENT_FONT_ATLAS_PURGED;
+const char* FontAtlas::CMD_RESET_FONTATLAS = EVENT_FONT_ATLAS_RESET;
 
 FontAtlas::FontAtlas(Font &theFont) 
 : _font(&theFont)
@@ -66,14 +68,6 @@ FontAtlas::FontAtlas(Font &theFont)
         {
             _lineHeight += 2 * outlineSize;
         }
-
-        
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        auto eventDispatcher = Director::getInstance()->getEventDispatcher();
-
-        _rendererRecreatedListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, CC_CALLBACK_1(FontAtlas::listenRendererRecreated, this));
-        eventDispatcher->addEventListenerWithFixedPriority(_rendererRecreatedListener, 1);
-#endif
     }
 }
 
@@ -87,8 +81,6 @@ void FontAtlas::reinit()
     
     CC_SAFE_DELETE_ARRAY(_currentPageDataRGBA);
     
-    auto texture = new (std::nothrow) Texture2D;
-    
     _currentPageDataSize = CacheTextureWidth * CacheTextureHeight;
     
     auto outlineSize = _fontFreeType->getOutlineSize();
@@ -96,35 +88,73 @@ void FontAtlas::reinit()
     {
         _currentPageDataSize *= 2;
         
+#ifdef CC_USE_METAL
         _currentPageDataSizeRGBA = _currentPageDataSize * 2;
         _currentPageDataRGBA = new (std::nothrow) unsigned char[_currentPageDataSizeRGBA];
         memset(_currentPageDataRGBA, 0, _currentPageDataSizeRGBA);
+#endif
     }
     
     _currentPageData = new (std::nothrow) unsigned char[_currentPageDataSize];
     memset(_currentPageData, 0, _currentPageDataSize);
     
-    initTextureWithZeros(texture);
+    addPage(0);
+}
 
-    addTexture(texture,0);
+void FontAtlas::addPage(int page)
+{
+    auto texture = new (std::nothrow) Texture2D;
+    initTextureWithZeros(texture);
+    if (_antialiasEnabled)
+        texture->setAntiAliasTexParameters();
+    else
+        texture->setAliasTexParameters();
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+    texture->getBackendTexture()->setContentSource([this, page] { restorePage(page); });
+#endif
+    addTexture(texture, page);
     texture->release();
+}
+
+void FontAtlas::restorePage(int page)
+{
+    if (page == _currentPage)
+    {
+        uploadRows(page, _currentPageData, 0, (int)_currentPageOrigY + _currLineHeight);
+        return;
+    }
+
+    // The pixels of full pages are not kept, so the glyphs are drawn again where they were.
+    std::u32string letters;
+    for (const auto& definition : _letterDefinitions)
+        if (definition.second.textureID == page && definition.second.width > 0)
+            letters.push_back(definition.first);
+    std::unordered_map<unsigned int, unsigned int> charCodeMap;
+    convertCharacters(letters, charCodeMap);
+
+    std::vector<unsigned char> pageData(_currentPageDataSize);
+    const auto scaleFactor = CC_CONTENT_SCALE_FACTOR();
+    const int adjustForExtend = _letterEdgeExtend / 2;
+    for (const auto& charCode : charCodeMap)
+    {
+        long bitmapWidth, bitmapHeight;
+        Rect rect;
+        int xAdvance;
+        const auto bitmap = _fontFreeType->getGlyphBitmap(charCode.second, bitmapWidth, bitmapHeight, rect, xAdvance);
+        const auto& definition = _letterDefinitions[charCode.first];
+        if (bitmap && bitmapWidth > 0 && bitmapHeight > 0)
+            _fontFreeType->renderCharAt(pageData.data(), (int)roundf(definition.U * scaleFactor) + adjustForExtend, (int)roundf(definition.V * scaleFactor) + adjustForExtend, bitmap, bitmapWidth, bitmapHeight);
+    }
+    uploadRows(page, pageData.data(), 0, CacheTextureHeight);
 }
 
 FontAtlas::~FontAtlas()
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    if (_fontFreeType && _rendererRecreatedListener)
-    {
-        auto eventDispatcher = Director::getInstance()->getEventDispatcher();
-        eventDispatcher->removeEventListener(_rendererRecreatedListener);
-        _rendererRecreatedListener = nullptr;
-    }
-#endif
-
     _font->release();
     releaseTextures();
 
     delete []_currentPageData;
+    delete []_currentPageDataRGBA;
 
 #if CC_TARGET_PLATFORM != CC_PLATFORM_WIN32 && CC_TARGET_PLATFORM != CC_PLATFORM_ANDROID
     if (_iconv)
@@ -137,25 +167,21 @@ FontAtlas::~FontAtlas()
 
 void FontAtlas::initTextureWithZeros(Texture2D *texture)
 {
-    char *zeros = nullptr;    
-    backend::PixelFormat pixelFormat;
-    float outlineSize = _fontFreeType->getOutlineSize();
-    size_t zeroBytes = 0;
-    if (outlineSize > 0)
-    {    
+    auto pixelFormat = backend::PixelFormat::A8;
+    int bytesPerPixel = 1;
+    if (_fontFreeType->getOutlineSize() > 0)
+    {
+#ifdef CC_USE_METAL
         //metal do no support AI88 format
         pixelFormat = backend::PixelFormat::RGBA8888;
-        zeroBytes = CacheTextureWidth * CacheTextureWidth * 4;
+        bytesPerPixel = 4;
+#else
+        pixelFormat = backend::PixelFormat::AI88;
+        bytesPerPixel = 2;
+#endif
     }
-    else
-    {
-        pixelFormat = backend::PixelFormat::A8;
-        zeroBytes = CacheTextureWidth * CacheTextureWidth;
-    }
-    zeros = new char[zeroBytes]();
-    //std::fill(zeros, zeros + cnt, 0);
-    texture->initWithData(zeros, zeroBytes, pixelFormat, CacheTextureWidth, CacheTextureHeight, Size(CacheTextureWidth, CacheTextureHeight));
-    delete[] zeros;
+    // Without data the texture is filled with zeros.
+    texture->initWithData(nullptr, CacheTextureWidth * CacheTextureHeight * bytesPerPixel, pixelFormat, CacheTextureWidth, CacheTextureHeight, Size(CacheTextureWidth, CacheTextureHeight));
 }
 
 void FontAtlas::reset()
@@ -175,6 +201,10 @@ void FontAtlas::releaseTextures()
 {
     for( auto &item: _atlasTextures)
     {
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+        if (_fontFreeType)
+            item.second->getBackendTexture()->setContentSource(nullptr);
+#endif
         item.second->release();
     }
     _atlasTextures.clear();
@@ -184,16 +214,19 @@ void FontAtlas::purgeTexturesAtlas()
 {
     if (_fontFreeType)
     {
+        RefPtr<FontAtlas> self(this); // The labels give their references back.
         reset();
+        std::vector<RefPtr<Label>> labels;
+        for (auto label = _firstLabel; label; label = label->_nextInAtlas)
+            labels.push_back(label);
+        for (const auto& label : labels)
+            label->forgetPurgedAtlas(this);
+        for (const auto& label : labels)
+            label->replacePurgedAtlas(this);
         auto eventDispatcher = Director::getInstance()->getEventDispatcher();
         eventDispatcher->dispatchCustomEvent(CMD_PURGE_FONTATLAS,this);
         eventDispatcher->dispatchCustomEvent(CMD_RESET_FONTATLAS,this);
     }
-}
-
-void FontAtlas::listenRendererRecreated(EventCustom * /*event*/)
-{
-    purgeTexturesAtlas();
 }
 
 void FontAtlas::addLetterDefinition(char32_t utf32Char, const FontLetterDefinition &letterDefinition)
@@ -299,7 +332,6 @@ void FontAtlas::conversionU32TOGB2312(const std::u32string& u32Text, std::unorde
 void FontAtlas::findNewCharacters(const std::u32string& u32Text, std::unordered_map<unsigned int, unsigned int>& charCodeMap)
 {
     std::u32string newChars;
-    FT_Encoding charEncoding = _fontFreeType->getEncoding();
 
     //find new characters
     if (_letterDefinitions.empty())
@@ -333,13 +365,20 @@ void FontAtlas::findNewCharacters(const std::u32string& u32Text, std::unordered_
         }
     }
 
-    if (!newChars.empty())
+    convertCharacters(newChars, charCodeMap);
+}
+
+void FontAtlas::convertCharacters(const std::u32string& u32Text, std::unordered_map<unsigned int, unsigned int>& charCodeMap)
+{
+    FT_Encoding charEncoding = _fontFreeType->getEncoding();
+
+    if (!u32Text.empty())
     {
         switch (charEncoding)
         {
         case FT_ENCODING_UNICODE:
         {
-            for (auto u32Code : newChars)
+            for (auto u32Code : u32Text)
             {
                 charCodeMap[u32Code] = u32Code;
             }
@@ -347,11 +386,11 @@ void FontAtlas::findNewCharacters(const std::u32string& u32Text, std::unordered_
         }
         case FT_ENCODING_GB2312:
         {
-            conversionU32TOGB2312(newChars, charCodeMap);
+            conversionU32TOGB2312(u32Text, charCodeMap);
             break;
         }
         default:
-            CCLOG("FontAtlas::findNewCharacters: Unsupported encoding:%d", charEncoding);
+            CCLOG("FontAtlas::convertCharacters: Unsupported encoding:%d", charEncoding);
             break;
         }
     }
@@ -412,21 +451,7 @@ bool FontAtlas::prepareLetterDefinitions(const std::u32string& utf32Text)
                     _currentPageOrigY = 0;
                     memset(_currentPageData, 0, _currentPageDataSize);
                     _currentPage++;
-                    auto tex = new (std::nothrow) Texture2D;
-                    
-                    initTextureWithZeros(tex);
-
-                    if (_antialiasEnabled)
-                    {
-                        tex->setAntiAliasTexParameters();
-                    }
-                    else
-                    {
-                        tex->setAliasTexParameters();
-                    }
-                    addTexture(tex, _currentPage);
-                    
-                    tex->release();
+                    addPage(_currentPage);
                 }
             }
             glyphHeight = static_cast<int>(bitmapHeight) + _letterPadding + _letterEdgeExtend;
@@ -448,8 +473,6 @@ bool FontAtlas::prepareLetterDefinitions(const std::u32string& utf32Text)
             tempDef.rotated = false;
         }
         else{
-            if(bitmap)
-                delete[] bitmap;
             if (tempDef.xAdvance)
                 tempDef.validDefinition = true;
             else
@@ -473,27 +496,34 @@ bool FontAtlas::prepareLetterDefinitions(const std::u32string& utf32Text)
     return true;
 }
 
-void FontAtlas::updateTextureContent(backend::PixelFormat format, int startY)
+void FontAtlas::updateTextureContent(backend::PixelFormat /*format*/, int startY)
 {
-    unsigned char *data = nullptr;
-    auto outlineSize = _fontFreeType->getOutlineSize();
-    if (outlineSize > 0 && format == backend::PixelFormat::AI88)
+    uploadRows(_currentPage, _currentPageData, startY, (int)_currentPageOrigY + _currLineHeight);
+}
+
+void FontAtlas::uploadRows(int page, const unsigned char* pageData, int startY, int endY)
+{
+    const int rows = std::min(endY, CacheTextureHeight) - startY;
+    if (rows <= 0)
+        return;
+    int bytesPerPixel = 1;
+    if (_fontFreeType->getOutlineSize() > 0)
     {
-        int nLen = CacheTextureWidth * ((int)_currentPageOrigY - startY + _currLineHeight);
-        data = _currentPageData + CacheTextureWidth * (int)startY * 2;
+        bytesPerPixel = 2;
+#ifdef CC_USE_METAL
+        int nLen = CacheTextureWidth * rows;
+        auto data = pageData + CacheTextureWidth * startY * 2;
         memset(_currentPageDataRGBA, 0, 4 * nLen);
         for (auto i = 0; i < nLen; i++)
         {
             _currentPageDataRGBA[i*4] = data[i*2];
             _currentPageDataRGBA[i*4+3] = data[i*2+1];
         }
-        _atlasTextures[_currentPage]->updateWithData(_currentPageDataRGBA, 0, startY, CacheTextureWidth, (int)_currentPageOrigY - startY + _currLineHeight);
+        _atlasTextures[page]->updateWithData(_currentPageDataRGBA, 0, startY, CacheTextureWidth, rows);
+        return;
+#endif
     }
-    else
-    {
-        data = _currentPageData + CacheTextureWidth * (int)startY;
-       _atlasTextures[_currentPage]->updateWithData(data, 0, startY, CacheTextureWidth, (int)_currentPageOrigY - startY + _currLineHeight);
-    }
+    _atlasTextures[page]->updateWithData((void*)(pageData + CacheTextureWidth * startY * bytesPerPixel), 0, startY, CacheTextureWidth, rows);
 }
 
 void FontAtlas::addTexture(Texture2D *texture, int slot)

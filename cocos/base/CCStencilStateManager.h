@@ -51,7 +51,6 @@ public:
 
 private:
     CC_DISALLOW_COPY_AND_ASSIGN(StencilStateManager);
-    static int s_layer;
     /**draw fullscreen quad to clear stencil bits
      */
     void drawFullScreenQuadClearStencil(float globalZOrder);

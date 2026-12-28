@@ -30,6 +30,7 @@ THE SOFTWARE.
 #include "poly2tri/poly2tri.h"
 #include "base/CCDirector.h"
 #include "renderer/CCTextureCache.h"
+#include "renderer/CCRenderer.h"
 #include "clipper/clipper.hpp"
 #include <algorithm>
 #include <math.h>
@@ -139,15 +140,12 @@ void PolygonInfo::releaseVertsAndIndices()
 {
     if(_isVertsOwner)
     {
-        if(nullptr != triangles.verts)
-        {
-            CC_SAFE_DELETE_ARRAY(triangles.verts);
-        }
-        
-        if(nullptr != triangles.indices)
-        {
-            CC_SAFE_DELETE_ARRAY(triangles.indices);
-        }
+        if (triangles.verts)
+            Renderer::releaseAfterRendering(std::shared_ptr<void>(triangles.verts, [](void* memory) { delete[] static_cast<V3F_C4B_T2F*>(memory); }));
+        if (triangles.indices)
+            Renderer::releaseAfterRendering(std::shared_ptr<void>(triangles.indices, [](void* memory) { delete[] static_cast<unsigned short*>(memory); }));
+        triangles.verts = nullptr;
+        triangles.indices = nullptr;
     }
 }
 

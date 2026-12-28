@@ -148,22 +148,47 @@ void SkeletonBatch::deallocateIndices(uint32_t numIndices) {
 }
 
 
-cocos2d::TrianglesCommand* SkeletonBatch::addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const cocos2d::TrianglesCommand::Triangles& triangles, const cocos2d::Mat4& mv, uint32_t flags) {
+cocos2d::TrianglesCommand* SkeletonBatch::addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const cocos2d::TrianglesCommand::Triangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, backend::ProgramState* programState) {
 	TrianglesCommand* command = nextFreeCommand();
-    const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);    
+    auto& commandState = command->getPipelineDescriptor().programState;
+    CCASSERT(commandState, "programState should not be null");
 
-    auto programState = command->getPipelineDescriptor().programState;
-    CCASSERT(programState, "programState should not be null");
-
-    programState->setUniform(_locMVP, projectionMat.m, sizeof(projectionMat.m));
-    programState->setTexture(_locTexture, 0, texture->getBackendTexture());
+    if (programState)
+    {
+        programState->retain();
+        commandState->release();
+        commandState = programState;
+        _commandsWithOtherStates.push_back(command);
+    }
+    else
+    {
+        const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+        commandState->setUniform(_locMVP, projectionMat.m, sizeof(projectionMat.m));
+        commandState->setTexture(_locTexture, 0, texture->getBackendTexture());
+    }
+    // The command may have been used with another program before.
+    command->setSkipBatching(commandState->getProgram()->getProgramType() == backend::ProgramType::CUSTOM_PROGRAM);
 
     command->init(globalOrder, texture, blendType, triangles, mv, flags);
     renderer->addCommand(command);
 	return command;
 }
 
+backend::ProgramState* SkeletonBatch::createProgramState(const backend::ProgramState& source, cocos2d::Texture2D* texture) {
+    auto programState = source.clone();
+    programState->shareVertexLayout(nullptr); // it belongs to the source as well
+    TrianglesCommand::setVertexLayout(programState);
+    const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    programState->setUniform(programState->getUniformLocation(backend::Uniform::MVP_MATRIX), projectionMat.m, sizeof(projectionMat.m));
+    programState->setTexture(programState->getUniformLocation(backend::Uniform::TEXTURE), 0, texture->getBackendTexture());
+    return programState;
+}
+
 void SkeletonBatch::reset() {
+	// These commands get the state of the batch again when they are used the next time.
+	for (auto command : _commandsWithOtherStates)
+		CC_SAFE_RELEASE_NULL(command->getPipelineDescriptor().programState);
+	_commandsWithOtherStates.clear();
 	_nextFreeCommand = 0;
 	_numVertices = 0;
 	_indices.setSize(0, 0);

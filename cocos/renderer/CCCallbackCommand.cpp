@@ -60,4 +60,17 @@ void CaptureScreenCallbackCommand::init(float globalOrder)
     _globalOrder = globalOrder;
 }
 
+NativeRenderCommand::NativeRenderCommand()
+{
+    _type = RenderCommand::Type::NATIVE_COMMAND;
+}
+
+void NativeRenderCommand::init(float globalZOrder, const std::vector<backend::TextureBackend*>& textures, const std::vector<backend::Buffer*>& buffers, const Function& execute)
+{
+    _globalOrder = globalZOrder;
+    _textures = textures;
+    _buffers = buffers;
+    _execute = execute;
+}
+
 NS_CC_END

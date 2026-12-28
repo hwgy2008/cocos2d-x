@@ -108,7 +108,10 @@ bool SpriteBatchNode::initWithTexture(Texture2D *tex, ssize_t capacity/* = DEFAU
 
     _descendants.reserve(capacity);
     
-    updateShaders(positionTextureColor_vert, positionTextureColor_frag);
+    auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
     
     return true;
 }
@@ -164,14 +167,14 @@ void SpriteBatchNode::setVertexLayout()
 void SpriteBatchNode::setProgramState(backend::ProgramState *programState)
 {
     CCASSERT(programState, "programState should not be nullptr");
-    auto& pipelineDescriptor = _quadCommand.getPipelineDescriptor();
     if (_programState != programState)
     {
         CC_SAFE_RELEASE(_programState);
         _programState = programState;
         CC_SAFE_RETAIN(programState);
+        _staticProgramState = nullptr;
     }
-    pipelineDescriptor.programState = _programState;
+    _quadCommand.setProgramState(_programState);
     
     setVertexLayout();
     setUniformLocation();
@@ -418,7 +421,7 @@ void SpriteBatchNode::swap(ssize_t oldIndex, ssize_t newIndex)
 {
     CCASSERT(oldIndex>=0 && oldIndex < (int)_descendants.size() && newIndex >=0 && newIndex < (int)_descendants.size(), "Invalid index");
 
-    V3F_C4B_T2F_Quad* quads = _textureAtlas->getQuads();
+    V3F_C4B_T2F_Quad* quads = _textureAtlas->changeQuads();
     std::swap( quads[oldIndex], quads[newIndex] );
 
     //update the index of other swapped item
@@ -437,6 +440,49 @@ void SpriteBatchNode::reorderBatch(bool reorder)
     _reorderChildDirty=reorder;
 }
 
+bool SpriteBatchNode::updateStaticCommand()
+{
+    // Fewer quads are cheaper to merge with those of other nodes than to draw on their own. More have no 16 bit indices.
+    static const size_t MIN_STATIC_QUADS = 256;
+    static const size_t MAX_STATIC_QUADS = 65536 / 4;
+
+    const auto revision = _textureAtlas->getRevision();
+    const bool changed = revision != _drawnRevision;
+    _drawnRevision = revision;
+    const auto quadCount = _textureAtlas->getTotalQuads();
+    // Another shader can rely on getting positions that are transformed already, or have parameters of its own.
+    if (changed || quadCount < MIN_STATIC_QUADS || quadCount > MAX_STATIC_QUADS || _programState->getProgram()->getProgramType() != backend::ProgramType::POSITION_TEXTURE_COLOR)
+        return false;
+
+    if (!_staticCommand)
+        _staticCommand.reset(new CustomCommand());
+    const bool fits = _staticCommand->getVertexCapacity() >= quadCount * 4;
+    if (fits && _staticRevision == revision && !_staticCommand->getVertexBuffer()->isContentLost())
+        return true;
+
+    if (!fits)
+    {
+        _staticCommand->createVertexBuffer(sizeof(V3F_C4B_T2F), quadCount * 4, CustomCommand::BufferUsage::STATIC);
+        _staticCommand->createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, quadCount * 6, CustomCommand::BufferUsage::STATIC);
+        // The atlas still has the quads if the buffers lose them.
+        _staticCommand->getVertexBuffer()->usingDefaultStoredData(false);
+        _staticCommand->getIndexBuffer()->usingDefaultStoredData(false);
+    }
+    std::vector<unsigned short> indices(quadCount * 6);
+    for (size_t i = 0; i < quadCount; ++i)
+    {
+        // In the same order as QuadCommand.
+        const int corners[] = {0, 1, 2, 3, 2, 1};
+        for (int k = 0; k < 6; ++k)
+            indices[i * 6 + k] = static_cast<unsigned short>(i * 4 + corners[k]);
+    }
+    _staticCommand->updateVertexBuffer(const_cast<V3F_C4B_T2F_Quad*>(_textureAtlas->readQuads()), quadCount * sizeof(V3F_C4B_T2F_Quad));
+    _staticCommand->updateIndexBuffer(indices.data(), indices.size() * sizeof(indices[0]));
+    _staticCommand->setIndexDrawInfo(0, indices.size());
+    _staticRevision = revision;
+    return true;
+}
+
 void SpriteBatchNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
 {
     // Optimization: Fast Dispatch
@@ -451,11 +497,25 @@ void SpriteBatchNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t f
     }
     
     const auto& matrixProjection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-    auto programState = _quadCommand.getPipelineDescriptor().programState;
-    programState->setUniform(_mvpMatrixLocaiton, matrixProjection.m, sizeof(matrixProjection.m));
-    programState->setTexture(_textureLocation, 0, _textureAtlas->getTexture()->getBackendTexture());
 
-    _quadCommand.init(_globalZOrder, _textureAtlas->getTexture(), _blendFunc, _textureAtlas->getQuads(), _textureAtlas->getTotalQuads(), transform, flags);
+    if (updateStaticCommand())
+    {
+        if (!_staticProgramState)
+            _staticProgramState.weakAssign(_programState->clone());
+        const Mat4 mvp = matrixProjection * transform;
+        _staticProgramState->setUniform(_mvpMatrixLocaiton, mvp.m, sizeof(mvp.m));
+        _staticProgramState->setTexture(_textureLocation, 0, _textureAtlas->getTexture()->getBackendTexture());
+        _staticCommand->setProgramState(_staticProgramState);
+        _staticCommand->init(_globalZOrder, transform, flags);
+        _staticCommand->init(_globalZOrder, _blendFunc);
+        renderer->addCommand(_staticCommand.get());
+        return;
+    }
+
+    auto programState = _quadCommand.getPipelineDescriptor().programState;
+    programState->setTexture(_textureLocation, 0, _textureAtlas->getTexture()->getBackendTexture());
+    programState->setSharedUniform(_mvpMatrixLocaiton, matrixProjection.m, sizeof(matrixProjection.m), Director::getInstance()->getProjectionId());
+    _quadCommand.init(_globalZOrder, _textureAtlas->getTexture(), _blendFunc, const_cast<V3F_C4B_T2F_Quad*>(_textureAtlas->readQuads()), _textureAtlas->getTotalQuads(), transform, flags);
     renderer->addCommand(&_quadCommand);
 }
 

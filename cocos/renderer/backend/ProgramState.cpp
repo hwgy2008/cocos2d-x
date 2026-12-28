@@ -27,60 +27,16 @@
 #include "renderer/backend/Program.h"
 #include "renderer/backend/Texture.h"
 #include "renderer/backend/Types.h"
-#include "base/CCEventDispatcher.h"
-#include "base/CCEventType.h"
-#include "base/CCDirector.h"
+#include "renderer/backend/Device.h"
+#include "renderer/backend/Texture.h"
+#include "renderer/backend/thread/FrameScheduler.h"
+#include "base/ccMacros.h"
 
 #include <algorithm>
+#include <cstring>
 
-#ifdef CC_USE_METAL
-#include "glsl_optimizer.h"
-#endif
 
 CC_BACKEND_BEGIN
-
-namespace {
-#define MAT3_SIZE 36
-#define MAT4X3_SIZE 48
-#define VEC3_SIZE 12
-#define VEC4_SIZE 16
-#define BVEC3_SIZE 3
-#define BVEC4_SIZE 4
-#define IVEC3_SIZE 12
-#define IVEC4_SIZE 16
-    
-    void convertbVec3TobVec4(const bool* src, bool* dst)
-    {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
-        dst[3] = false;
-    }
-    
-    void convertiVec3ToiVec4(const int* src, int* dst)
-    {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
-        dst[3] = 0;
-    }
-    
-    void convertVec3ToVec4(const float* src, float* dst)
-    {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
-        dst[3] = 0.0f;
-    }
-    
-    void convertMat3ToMat4x3(const float* src, float* dst)
-    {
-        dst[3] = dst[7] = dst[11] = 0.0f;
-        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-        dst[4] = src[3]; dst[5] = src[4]; dst[6] = src[5];
-        dst[8] = src[6]; dst[9] = src[7]; dst[10] = src[8];
-    }
-}
 
 //static field
 std::vector<ProgramState::AutoBindingResolver*> ProgramState::_customAutoBindingResolvers;
@@ -95,9 +51,6 @@ TextureInfo::TextureInfo(const std::vector<uint32_t>& _slots, const std::vector<
 TextureInfo::TextureInfo(const TextureInfo &other)
     : slot(other.slot)
     , textures(other.textures)
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    , location(other.location)
-#endif
 {
     retainTextures();
 }
@@ -133,9 +86,6 @@ TextureInfo& TextureInfo::operator=(TextureInfo&& rhs)
         rhs.releaseTextures();
         rhs.textures.clear();
 
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        location = rhs.location;
-#endif
     }
     return *this;
 }
@@ -144,13 +94,11 @@ TextureInfo& TextureInfo::operator=(const TextureInfo& rhs)
 {
     if (this != &rhs)
     {
+        const auto previous = std::move(textures);
         slot = rhs.slot;
         textures = rhs.textures;
         retainTextures();
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        location = rhs.location;
-#endif
+        for (auto texture : previous) CC_SAFE_RELEASE(texture);
     }
     return *this;
 }
@@ -164,43 +112,20 @@ bool ProgramState::init(Program* program)
 {
     CC_SAFE_RETAIN(program);
     _program = program;
-    _vertexUniformBufferSize = _program->getUniformBufferSize(ShaderStage::VERTEX);
-    _vertexUniformBuffer = new char[_vertexUniformBufferSize];
-    memset(_vertexUniformBuffer, 0, _vertexUniformBufferSize);
-#ifdef CC_USE_METAL
-    _fragmentUniformBufferSize = _program->getUniformBufferSize(ShaderStage::FRAGMENT);
-    _fragmentUniformBuffer = new char[_fragmentUniformBufferSize];
-    memset(_fragmentUniformBuffer, 0, _fragmentUniformBufferSize);
-#endif
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, [this](EventCustom*){
-        this->resetUniforms();
-    });
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, -1);
-#endif
+    _separateStages = _program->hasSeparateStages();
+    allocateUniforms(_program->getUniformBufferSize(ShaderStage::VERTEX), _program->getUniformBufferSize(ShaderStage::FRAGMENT));
     return true;
 }
 
-void ProgramState::resetUniforms()
+void ProgramState::allocateUniforms(std::size_t vertexSize, std::size_t fragmentSize)
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    if(_program == nullptr)
-        return;
-
-    const auto& uniformLocation = _program->getAllUniformsLocation();
-    for(const auto& uniform : uniformLocation)
-    {
-        auto location = uniform.second;
-        auto mappedLocation = _program->getMappedLocation(location);
-
-        //check if current location had been set before
-        if(_vertexTextureInfos.find(location) != _vertexTextureInfos.end())
-        {
-            _vertexTextureInfos[location].location = mappedLocation;
-        }
-    }
-#endif
+    _vertexUniformBufferSize = vertexSize;
+    _fragmentUniformBufferSize = fragmentSize;
+    const std::size_t fragmentOffset = (vertexSize + 15) & ~std::size_t(15);
+    const std::size_t size = fragmentOffset + fragmentSize;
+    _vertexUniformBuffer = size <= INLINE_UNIFORM_BYTES ? _inlineUniforms : new char[size];
+    memset(_vertexUniformBuffer, 0, size);
+    if (fragmentSize) _fragmentUniformBuffer = _vertexUniformBuffer + fragmentOffset;
 }
 
 ProgramState::ProgramState()
@@ -209,33 +134,62 @@ ProgramState::ProgramState()
 
 ProgramState::~ProgramState()
 {
+    for (auto& bound : _textures) CC_SAFE_RELEASE(bound.texture);
     CC_SAFE_RELEASE(_program);
-    CC_SAFE_DELETE_ARRAY(_vertexUniformBuffer);
-    CC_SAFE_DELETE_ARRAY(_fragmentUniformBuffer);
-    
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
+    if (_vertexUniformBuffer != _inlineUniforms) CC_SAFE_DELETE_ARRAY(_vertexUniformBuffer);
+}
+
+bool ProgramState::hasSameContent(const ProgramState& other) const
+{
+    if (this == &other)
+        return true;
+    if (_program != other._program || _callbackUniforms || other._callbackUniforms || _textures.size() != other._textures.size())
+        return false;
+    const auto isSame = [](const BoundTexture& a, const BoundTexture& b) {
+        return a.texture == b.texture && a.location == b.location && a.slot == b.slot && a.element == b.element && a.stage == b.stage;
+    };
+    if (!std::equal(_textures.begin(), _textures.end(), other._textures.begin(), isSame))
+        return false;
+    const bool isShared = _contentId && _contentId == other._contentId && _contentSize == _vertexUniformBufferSize;
+    if (isShared && !_fragmentUniformBufferSize)
+        return true;
+    return (!_vertexUniformBufferSize || std::memcmp(_vertexUniformBuffer, other._vertexUniformBuffer, _vertexUniformBufferSize) == 0)
+        && (!_fragmentUniformBufferSize || std::memcmp(_fragmentUniformBuffer, other._fragmentUniformBuffer, _fragmentUniformBufferSize) == 0);
 }
 
 ProgramState *ProgramState::clone() const
 {
     ProgramState *cp = new ProgramState();
     cp->_program = _program;
-    cp->_vertexUniformBufferSize = _vertexUniformBufferSize;
-    cp->_fragmentUniformBufferSize = _fragmentUniformBufferSize;
-    cp->_vertexTextureInfos = _vertexTextureInfos;
-    cp->_fragmentTextureInfos = _fragmentTextureInfos;
-    cp->_vertexUniformBuffer = new char[_vertexUniformBufferSize];
+    cp->_separateStages = _separateStages;
+    cp->_textures = _textures;
+    for (auto& bound : cp->_textures) CC_SAFE_RETAIN(bound.texture);
+    cp->_vertexLayout = _vertexLayoutShared ? _vertexLayout : getVertexLayout();
+    cp->_vertexLayoutShared = _vertexLayoutShared;
+    if (_callbackUniforms) cp->_callbackUniforms.reset(new CallbackUniforms(*_callbackUniforms));
+    if (_autoBindings) cp->_autoBindings.reset(new std::unordered_map<std::string, std::string>(*_autoBindings));
+    cp->allocateUniforms(_vertexUniformBufferSize, _fragmentUniformBufferSize);
     memcpy(cp->_vertexUniformBuffer, _vertexUniformBuffer, _vertexUniformBufferSize);
-    cp->_vertexLayout = _vertexLayout;
-#ifdef CC_USE_METAL
-    cp->_fragmentUniformBuffer = new char[_fragmentUniformBufferSize];
-    memcpy(cp->_fragmentUniformBuffer, _fragmentUniformBuffer, _fragmentUniformBufferSize);
-#endif
+    if (_fragmentUniformBufferSize) memcpy(cp->_fragmentUniformBuffer, _fragmentUniformBuffer, _fragmentUniformBufferSize);
     CC_SAFE_RETAIN(cp->_program);
 
     return cp;
+}
+
+const std::shared_ptr<VertexLayout>& ProgramState::getVertexLayout() const
+{
+    if (!_vertexLayout || _vertexLayoutShared)
+    {
+        _vertexLayout = _vertexLayout ? std::make_shared<VertexLayout>(*_vertexLayout) : std::make_shared<VertexLayout>();
+        _vertexLayoutShared = false;
+    }
+    return _vertexLayout;
+}
+
+void ProgramState::shareVertexLayout(const std::shared_ptr<VertexLayout>& layout)
+{
+    _vertexLayout = layout;
+    _vertexLayoutShared = true;
 }
 
 backend::UniformLocation ProgramState::getUniformLocation(backend::Uniform name) const
@@ -250,7 +204,14 @@ backend::UniformLocation ProgramState::getUniformLocation(const std::string& uni
 
 void ProgramState::setCallbackUniform(const backend::UniformLocation& uniformLocation,const UniformCallback& callback)
 {
-    _callbackUniforms[uniformLocation] = callback;
+    if (!_callbackUniforms) _callbackUniforms.reset(new CallbackUniforms());
+    (*_callbackUniforms)[uniformLocation] = callback;
+}
+
+const std::unordered_map<UniformLocation, ProgramState::UniformCallback, UniformLocation>& ProgramState::getCallbackUniforms() const
+{
+    static const CallbackUniforms none;
+    return _callbackUniforms ? *_callbackUniforms : none;
 }
 
 void ProgramState::setUniform(const backend::UniformLocation& uniformLocation, const void* data, std::size_t size)
@@ -272,113 +233,89 @@ void ProgramState::setUniform(const backend::UniformLocation& uniformLocation, c
     }
 }
 
-#ifdef CC_USE_METAL
-void ProgramState::convertAndCopyUniformData(const backend::UniformInfo& uniformInfo, const void* srcData, std::size_t srcSize, void* buffer)
+void ProgramState::write(char* buffer, std::size_t bufferSize, std::size_t offset, const void* data, std::size_t size)
 {
-    auto basicType = static_cast<glslopt_basic_type>(uniformInfo.type);
-    char* convertedData = new char[uniformInfo.size];
-    memset(convertedData, 0, uniformInfo.size);
-    int offset = 0;
-    switch (basicType)
+    if (offset > bufferSize || size > bufferSize - offset)
     {
-        case kGlslTypeFloat:
-        {
-            if(uniformInfo.isMatrix)
-            {
-                for (int i=0; i<uniformInfo.count; i++)
-                {
-                    if(offset >= srcSize)
-                        break;
-                    
-                    convertMat3ToMat4x3((float*)srcData + offset, (float*)convertedData + i * MAT4X3_SIZE);
-                    offset += MAT3_SIZE;
-                }
-            }
-            else
-            {
-                for (int i=0; i<uniformInfo.count; i++)
-                {
-                    if(offset >= srcSize)
-                        break;
-                    
-                    convertVec3ToVec4((float*)srcData +offset, (float*)convertedData + i * VEC4_SIZE);
-                    offset += VEC3_SIZE;
-                }
-            }
-            break;
-        }
-        case kGlslTypeBool:
-        {
-            for (int i=0; i<uniformInfo.count; i++)
-            {
-                if(offset >= srcSize)
-                    break;
-                
-                convertbVec3TobVec4((bool*)srcData + offset, (bool*)convertedData + i * BVEC4_SIZE);
-                offset += BVEC3_SIZE;
-            }
-            break;
-        }
-        case kGlslTypeInt:
-        {
-            for (int i=0; i<uniformInfo.count; i++)
-            {
-                if(offset >= srcSize)
-                    break;
-                
-                convertiVec3ToiVec4((int*)srcData + offset, (int*)convertedData + i * IVEC4_SIZE);
-                offset += IVEC3_SIZE;
-            }
-            break;
-        }
-        default:
-            CC_ASSERT(false);
-            break;
+        CCLOGERROR("cocos2d: uniform data of %d bytes at offset %d does not fit the program's %d bytes", static_cast<int>(size), static_cast<int>(offset), static_cast<int>(bufferSize));
+        CCASSERT(false, "uniform data does not fit the program");
+        return;
     }
-    
-    memcpy((char*)buffer + uniformInfo.location, convertedData, uniformInfo.size);
-    CC_SAFE_DELETE_ARRAY(convertedData);
+    memcpy(buffer + offset, data, size);
+    _snapshotPacket = 0;
+    _contentId = 0;
 }
-#endif
+
+void ProgramState::convertAndCopyUniformData(const backend::UniformInfo& uniformInfo, const void* srcData, std::size_t srcSize, char* buffer, std::size_t bufferSize)
+{
+    // Every element is a vec3 or a column of a mat3 in the source and takes the space of a vec4 in the buffer.
+    const std::size_t componentSize = uniformInfo.componentSize;
+    const std::size_t sourceStride = 3 * componentSize, targetStride = 4 * componentSize;
+    const std::size_t vectors = std::size_t(uniformInfo.count) * (uniformInfo.isMatrix ? 3 : 1);
+    std::vector<char> converted(vectors * targetStride, 0);
+    for (std::size_t i = 0; i < vectors && (i + 1) * sourceStride <= srcSize; ++i)
+        memcpy(&converted[i * targetStride], static_cast<const char*>(srcData) + i * sourceStride, sourceStride);
+    write(buffer, bufferSize, uniformInfo.location, converted.data(), std::min<std::size_t>(converted.size(), uniformInfo.size));
+}
+
+void ProgramState::setUniformInStage(ShaderStage stage, int location, const void* data, std::size_t size)
+{
+    const bool vertex = stage == ShaderStage::VERTEX;
+    auto buffer = vertex ? _vertexUniformBuffer : _fragmentUniformBuffer;
+    const auto bufferSize = vertex ? _vertexUniformBufferSize : _fragmentUniformBufferSize;
+    const auto& uniformInfo = _program->getActiveUniformInfo(stage, location);
+    if (uniformInfo.needConvert) convertAndCopyUniformData(uniformInfo, data, size, buffer, bufferSize);
+    else write(buffer, bufferSize, location, data, size);
+}
 
 void ProgramState::setVertexUniform(int location, const void* data, std::size_t size, std::size_t offset)
 {
-    if(location < 0)
-        return;
-    
-//float3 etc in Metal has both sizeof and alignment same as float4, need convert to correct laytout
-#ifdef CC_USE_METAL
-    const auto& uniformInfo = _program->getActiveUniformInfo(ShaderStage::VERTEX, location);
-    if(uniformInfo.needConvert)
-    {
-        convertAndCopyUniformData(uniformInfo, data, size, _vertexUniformBuffer);
-    }
-    else
-    {
-        memcpy(_vertexUniformBuffer + location, data, size);
-    }
-#else
-    memcpy(_vertexUniformBuffer + offset, data, size);
-#endif
+    if (location < 0) return;
+    if (_separateStages) setUniformInStage(ShaderStage::VERTEX, location, data, size);
+    else write(_vertexUniformBuffer, _vertexUniformBufferSize, offset, data, size);
 }
 
 void ProgramState::setFragmentUniform(int location, const void* data, std::size_t size)
 {
-    if(location < 0)
-        return;
-   
-//float3 etc in Metal has both sizeof and alignment same as float4, need convert to correct laytout
-#ifdef CC_USE_METAL
-    const auto& uniformInfo = _program->getActiveUniformInfo(ShaderStage::FRAGMENT, location);
-    if(uniformInfo.needConvert)
+    if (location < 0 || !_separateStages) return;
+    setUniformInStage(ShaderStage::FRAGMENT, location, data, size);
+}
+
+const ProgramState::Snapshot& ProgramState::record()
+{
+    // The callbacks usually write a value that differs from draw to draw.
+    if (_callbackUniforms)
+        for (auto& callback : *_callbackUniforms) callback.second(this, callback.first);
+
+    auto device = Device::getInstance();
+    auto& scheduler = device->scheduler();
+    const bool texturesReady = !device->hasUndefinedTextures();
+    if (_snapshotPacket == scheduler.recordingSerial() && texturesReady) return _snapshot;
+
+    if (!texturesReady)
+        for (const auto& bound : _textures)
+            if (bound.texture) bound.texture->ensureContent();
+    if (_snapshotPacket == scheduler.recordingSerial()) return _snapshot;
+
+    // Giving a texture content can submit the packet, so it is looked up only now.
+    auto& packet = scheduler.packet();
+    auto bindings = reinterpret_cast<TextureBinding*>(packet.allocateData(_textures.size() * sizeof(TextureBinding)));
+    _snapshot.vertexUniforms = _program->shareUniforms(packet, _vertexUniformBuffer, _vertexUniformBufferSize, _contentSize == _vertexUniformBufferSize ? _contentId : 0);
+    _snapshot.vertexUniformBytes = static_cast<uint32_t>(_vertexUniformBufferSize);
+    _snapshot.fragmentUniformBytes = static_cast<uint32_t>(_fragmentUniformBufferSize);
+    _snapshot.fragmentUniforms = _fragmentUniformBufferSize ? packet.copyData(_fragmentUniformBuffer, _fragmentUniformBufferSize) : nullptr;
+    _snapshot.textures = bindings;
+    _snapshot.valid = bindings && _snapshot.vertexUniforms && (!_fragmentUniformBufferSize || _snapshot.fragmentUniforms);
+    _snapshot.textureCount = 0;
+    _snapshotPacket = packet.serial;
+    if (!_snapshot.valid) return _snapshot;
+
+    for (const auto& bound : _textures)
     {
-        convertAndCopyUniformData(uniformInfo, data, size, _fragmentUniformBuffer);
+        if (bound.texture)
+            bindings[_snapshot.textureCount++] = {bound.texture->getHandle(), bound.location, bound.slot, bound.element, bound.elementCount, bound.stage};
     }
-    else
-    {
-        memcpy(_fragmentUniformBuffer + location, data, size);
-    }
-#endif
+    return _snapshot;
 }
 
 void ProgramState::setTexture(const backend::UniformLocation& uniformLocation, uint32_t slot, backend::TextureBackend* texture)
@@ -386,14 +323,14 @@ void ProgramState::setTexture(const backend::UniformLocation& uniformLocation, u
     switch (uniformLocation.shaderStage)
     {
         case backend::ShaderStage::VERTEX:
-            setTexture(uniformLocation.location[0], slot, texture, _vertexTextureInfos);
+            setTexturesInStage(ShaderStage::VERTEX, uniformLocation.location[0], &slot, &texture, 1);
             break;
         case backend::ShaderStage::FRAGMENT:
-            setTexture(uniformLocation.location[1], slot, texture, _fragmentTextureInfos);
+            setTexturesInStage(ShaderStage::FRAGMENT, uniformLocation.location[1], &slot, &texture, 1);
             break;
         case backend::ShaderStage::VERTEX_AND_FRAGMENT:
-            setTexture(uniformLocation.location[0], slot, texture, _vertexTextureInfos);
-            setTexture(uniformLocation.location[1], slot, texture, _fragmentTextureInfos);
+            setTexturesInStage(ShaderStage::VERTEX, uniformLocation.location[0], &slot, &texture, 1);
+            setTexturesInStage(ShaderStage::FRAGMENT, uniformLocation.location[1], &slot, &texture, 1);
             break;
         default:
             break;
@@ -402,53 +339,75 @@ void ProgramState::setTexture(const backend::UniformLocation& uniformLocation, u
 
 void ProgramState::setTextureArray(const backend::UniformLocation& uniformLocation, const std::vector<uint32_t>& slots, const std::vector<backend::TextureBackend*> textures)
 {
+    assert(slots.size() == textures.size());
+    const auto count = std::min(slots.size(), textures.size());
     switch (uniformLocation.shaderStage)
     {
         case backend::ShaderStage::VERTEX:
-            setTextureArray(uniformLocation.location[0], slots, textures, _vertexTextureInfos);
+            setTexturesInStage(ShaderStage::VERTEX, uniformLocation.location[0], slots.data(), textures.data(), count);
             break;
         case backend::ShaderStage::FRAGMENT:
-            setTextureArray(uniformLocation.location[1], slots, textures, _fragmentTextureInfos);
+            setTexturesInStage(ShaderStage::FRAGMENT, uniformLocation.location[1], slots.data(), textures.data(), count);
             break;
         case backend::ShaderStage::VERTEX_AND_FRAGMENT:
-            setTextureArray(uniformLocation.location[0], slots, textures, _vertexTextureInfos);
-            setTextureArray(uniformLocation.location[1], slots, textures, _fragmentTextureInfos);
+            setTexturesInStage(ShaderStage::VERTEX, uniformLocation.location[0], slots.data(), textures.data(), count);
+            setTexturesInStage(ShaderStage::FRAGMENT, uniformLocation.location[1], slots.data(), textures.data(), count);
             break;
         default:
             break;
     }
 }
 
-void ProgramState::setTexture(int location, uint32_t slot, backend::TextureBackend* texture, std::unordered_map<int, TextureInfo>& textureInfo)
+void ProgramState::setTexturesInStage(ShaderStage stage, int location, const uint32_t* slots, backend::TextureBackend* const* textures, std::size_t count)
 {
-    if(location < 0)
-        return;
-    TextureInfo& info = textureInfo[location];
-    info.releaseTextures();
-    info.slot = {slot};
-    info.textures = {texture};
-    info.retainTextures();
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    info.location = location;
-#endif
+    if (location < 0) return;
+
+    auto isHere = [stage, location](const BoundTexture& bound) { return bound.location == location && bound.stage == stage; };
+    auto existing = std::find_if(_textures.begin(), _textures.end(), isHere);
+    if (count == 1 && existing != _textures.end() && existing->elementCount == 1)
+    {
+        if (existing->texture == textures[0] && existing->slot == slots[0]) return;
+        CC_SAFE_RETAIN(textures[0]);
+        CC_SAFE_RELEASE(existing->texture);
+        existing->texture = textures[0];
+        existing->slot = slots[0];
+    }
+    else
+    {
+        for (std::size_t i = 0; i < count; ++i) CC_SAFE_RETAIN(textures[i]);
+        for (auto& bound : _textures)
+            if (isHere(bound)) CC_SAFE_RELEASE(bound.texture);
+        _textures.shrink(std::remove_if(_textures.begin(), _textures.end(), isHere) - _textures.begin());
+        for (std::size_t i = 0; i < count; ++i)
+            _textures.push_back({textures[i], location, slots[i], static_cast<uint16_t>(i), static_cast<uint16_t>(count), stage});
+    }
+    if (auto& infos = _textureInfos[static_cast<int>(stage)])
+        (*infos)[location] = TextureInfo(std::vector<uint32_t>(slots, slots + count), std::vector<backend::TextureBackend*>(textures, textures + count));
+    _snapshotPacket = 0;
 }
 
-void ProgramState::setTextureArray(int location, const std::vector<uint32_t>& slots, const std::vector<backend::TextureBackend*> textures, std::unordered_map<int, TextureInfo>& textureInfo)
+const std::unordered_map<int, TextureInfo>& ProgramState::getTextureInfos(ShaderStage stage) const
 {
-    assert(slots.size() == textures.size());
-    TextureInfo& info = textureInfo[location];
-    info.releaseTextures();
-    info.slot = slots;
-    info.textures = textures;
-    info.retainTextures();
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    info.location = location;
-#endif
+    auto& infos = _textureInfos[static_cast<int>(stage)];
+    if (!infos)
+    {
+        infos.reset(new std::unordered_map<int, TextureInfo>());
+        for (const auto& bound : _textures)
+        {
+            if (bound.stage != stage) continue;
+            auto& info = (*infos)[bound.location];
+            info.slot.push_back(bound.slot);
+            info.textures.push_back(bound.texture);
+            CC_SAFE_RETAIN(bound.texture);
+        }
+    }
+    return *infos;
 }
 
 void ProgramState::setParameterAutoBinding(const std::string &uniform, const std::string &autoBinding)
 {
-    _autoBindings.emplace(uniform, autoBinding);
+    if (!_autoBindings) _autoBindings.reset(new std::unordered_map<std::string, std::string>());
+    _autoBindings->emplace(uniform, autoBinding);
     applyAutoBinding(uniform, autoBinding);
 }
 

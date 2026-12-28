@@ -132,6 +132,16 @@ bool MotionStreak3D::initWithFade(float fade, float minSeg, float stroke, const 
     return true;
 }
 
+void MotionStreak3D::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    initCustomCommand();
+    if (_texture)
+        _programState->setTexture(_locTexture, 0, _texture->getBackendTexture());
+}
+
 void MotionStreak3D::initCustomCommand()
 {
     _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
@@ -276,6 +286,9 @@ void MotionStreak3D::setTexture(Texture2D *texture)
 void MotionStreak3D::setBlendFunc(const BlendFunc &blendFunc)
 {
     _blendFunc = blendFunc;
+    auto& blend = _customCommand.getPipelineDescriptor().blendDescriptor;
+    blend.sourceAlphaBlendFactor = blend.sourceRGBBlendFactor = _blendFunc.src;
+    blend.destinationAlphaBlendFactor = blend.destinationRGBBlendFactor = _blendFunc.dst;
 }
 
 const BlendFunc& MotionStreak3D::getBlendFunc() const
@@ -421,7 +434,9 @@ void MotionStreak3D::draw(Renderer *renderer, const Mat4 &transform, uint32_t fl
     _programState->setUniform(_locMVP, mvpMatrix.m, sizeof(mvpMatrix.m));
 
     _beforeCommand.func = CC_CALLBACK_0(MotionStreak3D::onBeforeDraw, this);
+    _beforeCommand.setNativeCallbacks(false);
     _afterCommand.func = CC_CALLBACK_0(MotionStreak3D::onAfterDraw, this);
+    _afterCommand.setNativeCallbacks(false);
     
     _customCommand.updateVertexBuffer(_vertexData.data(), sizeof(_vertexData[0]) * _nuPoints * 2);
 

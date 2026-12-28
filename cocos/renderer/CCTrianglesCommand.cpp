@@ -30,6 +30,25 @@
 
 NS_CC_BEGIN
 
+namespace {
+
+bool isSameMatrix(const Mat4& a, const Mat4& b)
+{
+    // Bit by bit: the result has to be the same, not only equal.
+    uint64_t left[8], right[8];
+    static_assert(sizeof(left) == sizeof(a.m), "a matrix consists of 16 floats");
+    memcpy(left, a.m, sizeof(left));
+    memcpy(right, b.m, sizeof(right));
+    for (int i = 0; i < 8; ++i)
+        if (left[i] != right[i])
+            return false;
+    return true;
+}
+
+} // namespace
+
+uint64_t TrianglesCommand::s_lastRevision = 0;
+
 TrianglesCommand::TrianglesCommand()
 {
     _type = RenderCommand::Type::TRIANGLES_COMMAND;
@@ -38,7 +57,12 @@ TrianglesCommand::TrianglesCommand()
 void TrianglesCommand::init(float globalOrder, Texture2D* texture, const BlendFunc& blendType, const Triangles& triangles, const Mat4& mv, uint32_t flags)
 {
     RenderCommand::init(globalOrder, mv, flags);
-    
+
+    if (_revision == 0 || !isSameMatrix(_mv, mv) || _triangles.verts != triangles.verts || _triangles.indices != triangles.indices
+        || _triangles.vertCount != triangles.vertCount || _triangles.indexCount != triangles.indexCount / 3 * 3)
+        setChanged();
+    else
+        ++_stillFrames;
     _triangles = triangles;
     if(_triangles.indexCount % 3 != 0)
     {
@@ -101,6 +125,45 @@ void TrianglesCommand::generateMaterialID()
     hashMe.dst = _blendType.dst;
     hashMe.programType = _programType;
     _materialID = XXH32((const void*)&hashMe, sizeof(hashMe), 0);
+}
+
+void TrianglesCommand::setVertexLayout(backend::ProgramState* programState)
+{
+    auto& spriteLayout = programState->getProgram()->spriteLayout();
+    const auto current = programState->readVertexLayout();
+    const bool isPlain = !current || current == spriteLayout.get();
+    if (isPlain && spriteLayout)
+    {
+        programState->shareVertexLayout(spriteLayout);
+        return;
+    }
+
+    auto vertexLayout = programState->getVertexLayout();
+    ///a_position
+    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_POSITION,
+                              programState->getAttributeLocation(backend::Attribute::POSITION),
+                              backend::VertexFormat::FLOAT3,
+                              0,
+                              false);
+    ///a_texCoord
+    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_TEXCOORD,
+                              programState->getAttributeLocation(backend::Attribute::TEXCOORD),
+                              backend::VertexFormat::FLOAT2,
+                              offsetof(V3F_C4B_T2F, texCoords),
+                              false);
+
+    ///a_color
+    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_COLOR,
+                              programState->getAttributeLocation(backend::Attribute::COLOR),
+                              backend::VertexFormat::UBYTE4,
+                              offsetof(V3F_C4B_T2F, colors),
+                              true);
+    vertexLayout->setLayout(sizeof(V3F_C4B_T2F));
+    if (isPlain)
+    {
+        spriteLayout = vertexLayout;
+        programState->shareVertexLayout(spriteLayout);
+    }
 }
 
 NS_CC_END

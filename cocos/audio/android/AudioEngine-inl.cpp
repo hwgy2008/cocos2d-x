@@ -135,13 +135,17 @@ AudioEngineImpl::~AudioEngineImpl()
         _audioPlayerProvider = nullptr;
     }
 
-    if (_outputMixObject)
+    // The players have to be gone before.
+    if (UrlAudioPlayer::waitUntilReleased())
     {
-        (*_outputMixObject)->Destroy(_outputMixObject);
-    }
-    if (_engineObject)
-    {
-        (*_engineObject)->Destroy(_engineObject);
+        if (_outputMixObject)
+        {
+            (*_outputMixObject)->Destroy(_outputMixObject);
+        }
+        if (_engineObject)
+        {
+            (*_engineObject)->Destroy(_engineObject);
+        }
     }
 
     if (_onPauseListener != nullptr)

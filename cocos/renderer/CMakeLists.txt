@@ -17,6 +17,7 @@ set(COCOS_RENDERER_HEADER
     renderer/CCTextureCache.h
     renderer/CCTextureCube.h
     renderer/CCTextureUtils.h
+    renderer/CCTrianglesBatcher.h
     renderer/CCTrianglesCommand.h
     renderer/ccShaders.h
 
@@ -29,15 +30,24 @@ set(COCOS_RENDERER_HEADER
     renderer/backend/ProgramCache.h
     renderer/backend/Macros.h
     renderer/backend/RenderPassDescriptor.h
-    renderer/backend/RenderPipeline.h
-    renderer/backend/RenderPipelineDescriptor.h
-    renderer/backend/ShaderModule.h
     renderer/backend/Texture.h
     renderer/backend/Types.h
     renderer/backend/VertexLayout.h
     renderer/backend/ProgramState.h
-    renderer/backend/ShaderCache.h
     renderer/backend/DeviceInfo.h
+    renderer/backend/DeviceResource.h
+    renderer/backend/Handle.h
+    renderer/backend/SmallVector.h
+    renderer/backend/NativeRenderContext.h
+    renderer/backend/SurfaceHost.h
+    renderer/backend/stream/Commands.h
+    renderer/backend/stream/FramePacket.h
+    renderer/backend/thread/FrameScheduler.h
+    renderer/backend/executor/CommandRules.h
+    renderer/backend/executor/CommonExecutor.h
+    renderer/backend/executor/ErrorLog.h
+    renderer/backend/executor/PassPlanner.h
+    renderer/backend/executor/RenderExecutor.h
     )
 
 set(COCOS_RENDERER_SRC
@@ -57,79 +67,91 @@ set(COCOS_RENDERER_SRC
     renderer/CCTextureCache.cpp
     renderer/CCTextureCube.cpp
     renderer/CCTextureUtils.cpp
+    renderer/CCTrianglesBatcher.cpp
     renderer/CCTrianglesCommand.cpp
     renderer/ccShaders.cpp
 
+    renderer/backend/Buffer.cpp
     renderer/backend/CommandBuffer.cpp
     renderer/backend/DepthStencilState.cpp
     renderer/backend/Device.cpp
-    renderer/backend/ShaderModule.cpp
     renderer/backend/Texture.cpp
     renderer/backend/Types.cpp
     renderer/backend/VertexLayout.cpp
     renderer/backend/ProgramCache.cpp
     renderer/backend/Program.cpp
     renderer/backend/ProgramState.cpp
-    renderer/backend/ShaderCache.cpp
     renderer/backend/RenderPassDescriptor.cpp
+    renderer/backend/stream/FramePacket.cpp
+    renderer/backend/thread/FrameScheduler.cpp
+    renderer/backend/executor/CommandRules.cpp
+    renderer/backend/executor/PassPlanner.cpp
+    renderer/backend/executor/RenderExecutor.cpp
     )
 
 if(ANDROID OR WINDOWS OR LINUX) 
 
 list(APPEND COCOS_RENDERER_HEADER
-    renderer/backend/opengl/BufferGL.h
-    renderer/backend/opengl/CommandBufferGL.h
-    renderer/backend/opengl/DepthStencilStateGL.h
-    renderer/backend/opengl/DeviceGL.h
-    renderer/backend/opengl/ProgramGL.h
-    renderer/backend/opengl/RenderPipelineGL.h
-    renderer/backend/opengl/ShaderModuleGL.h
-    renderer/backend/opengl/TextureGL.h
+    renderer/backend/opengl/GLExecutor.h
+    renderer/backend/opengl/NativeRenderContextGL.h
     renderer/backend/opengl/UtilsGL.h
-    renderer/backend/opengl/DeviceInfoGL.h
 )
 
 list(APPEND COCOS_RENDERER_SRC
-    renderer/backend/opengl/BufferGL.cpp
-    renderer/backend/opengl/CommandBufferGL.cpp
-    renderer/backend/opengl/DepthStencilStateGL.cpp
-    renderer/backend/opengl/DeviceGL.cpp
-    renderer/backend/opengl/ProgramGL.cpp
-    renderer/backend/opengl/RenderPipelineGL.cpp
-    renderer/backend/opengl/ShaderModuleGL.cpp
-    renderer/backend/opengl/TextureGL.cpp
+    renderer/backend/opengl/GLExecutor.cpp
     renderer/backend/opengl/UtilsGL.cpp
-    renderer/backend/opengl/DeviceInfoGL.cpp
 )
+
+if(CC_ENABLE_VULKAN)
+
+cocos_build_engine_shaders(COCOS_VULKAN_GENERATED_SRC COCOS_VULKAN_GENERATED_FOLDER)
+
+list(APPEND COCOS_RENDERER_HEADER
+    renderer/backend/executor/SamplerRules.h
+    renderer/backend/shader/ShaderLibrary.h
+    renderer/backend/shader/ShaderPackage.h
+    renderer/backend/vulkan/RangeAllocator.h
+    renderer/backend/vulkan/VKContext.h
+    renderer/backend/vulkan/VKConversions.h
+    renderer/backend/vulkan/VKDescriptors.h
+    renderer/backend/vulkan/VKExecutor.h
+    renderer/backend/vulkan/VKFrames.h
+    renderer/backend/vulkan/VKLoader.h
+    renderer/backend/vulkan/VKMemory.h
+    renderer/backend/vulkan/VKPipelines.h
+    renderer/backend/vulkan/VKSwapchain.h
+)
+
+list(APPEND COCOS_RENDERER_SRC
+    ${COCOS_VULKAN_GENERATED_SRC}
+    renderer/backend/shader/ShaderLibrary.cpp
+    renderer/backend/shader/ShaderPackage.cpp
+    renderer/backend/vulkan/RangeAllocator.cpp
+    renderer/backend/vulkan/VKContext.cpp
+    renderer/backend/vulkan/VKConversions.cpp
+    renderer/backend/vulkan/VKDescriptors.cpp
+    renderer/backend/vulkan/VKExecutor.cpp
+    renderer/backend/vulkan/VKExecutorFactory.cpp
+    renderer/backend/vulkan/VKFrames.cpp
+    renderer/backend/vulkan/VKLoader.cpp
+    renderer/backend/vulkan/VKMemory.cpp
+    renderer/backend/vulkan/VKPipelines.cpp
+    renderer/backend/vulkan/VKSwapchain.cpp
+)
+
+endif()
 
 else()
 
 list(APPEND COCOS_RENDERER_HEADER
-    renderer/backend/metal/BufferMTL.h
-    renderer/backend/metal/BufferManager.h
-    renderer/backend/metal/CommandBufferMTL.h
-    renderer/backend/metal/DepthStencilStateMTL.h
-    renderer/backend/metal/DeviceMTL.h
-    renderer/backend/metal/RenderPipelineMTL.h
-    renderer/backend/metal/ShaderModuleMTL.h
-    renderer/backend/metal/TextureMTL.h
-    renderer/backend/metal/Utils.h
-    renderer/backend/metal/ProgramMTL.h
-    renderer/backend/metal/DeviceInfoMTL.h
+    renderer/backend/metal/MTLExecutor.h
+    renderer/backend/metal/MetalWindow.h
+    renderer/backend/metal/NativeRenderContextMTL.h
 )
 
 list(APPEND COCOS_RENDERER_SRC
-    renderer/backend/metal/BufferMTL.mm
-    renderer/backend/metal/BufferManager.mm
-    renderer/backend/metal/CommandBufferMTL.mm
-    renderer/backend/metal/DepthStencilStateMTL.mm
-    renderer/backend/metal/DeviceMTL.mm
-    renderer/backend/metal/RenderPipelineMTL.mm
-    renderer/backend/metal/ShaderModuleMTL.mm
-    renderer/backend/metal/TextureMTL.mm
-    renderer/backend/metal/Utils.mm
-    renderer/backend/metal/ProgramMTL.mm
-    renderer/backend/metal/DeviceInfoMTL.mm
+    renderer/backend/metal/MTLExecutor.mm
+    renderer/backend/metal/MetalWindow.mm
 )
 
 endif()

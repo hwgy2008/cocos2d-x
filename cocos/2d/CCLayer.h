@@ -199,6 +199,9 @@ All features from Layer are valid, plus the following new features:
 class CC_DLL LayerColor : public Layer, public BlendProtocol
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
 
     /** Creates a fullscreen black layer.
      *
@@ -438,6 +441,9 @@ protected:
 class CC_DLL LayerRadialGradient : public Layer
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     /** Create a LayerRadialGradient
      * @param startColor the inner color of the gradient
      * @param endColor the out color of the gradient

@@ -51,27 +51,9 @@ bool SkeletonNode::init()
     _rackLength = _rackWidth = 20;
     updateVertices();
 
-    // init _customCommand  
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
-    auto* program = cocos2d::backend::Program::getBuiltinProgram(cocos2d::backend::ProgramType::POSITION);
-    _programState = new (std::nothrow) cocos2d::backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
-
-    _mvpLocation = _programState->getUniformLocation("u_MVPMatrix");
-
-    auto vertexLayout = _programState->getVertexLayout();
-    const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
-    auto iter = attributeInfo.find("a_position");
-    if(iter != attributeInfo.end())
-    {
-        vertexLayout->setAttribute("a_position", iter->second.location, cocos2d::backend::VertexFormat::FLOAT3, 0, false);
-    }
-    iter = attributeInfo.find("a_color");
-    if(iter != attributeInfo.end())
-    {
-        vertexLayout->setAttribute("a_color", iter->second.location, cocos2d::backend::VertexFormat::FLOAT4, 3 * sizeof(float), false);
-    }
-    vertexLayout->setLayout(7 * sizeof(float));
+    auto programState = new (std::nothrow) cocos2d::backend::ProgramState(cocos2d::backend::Program::getBuiltinProgram(cocos2d::backend::ProgramType::POSITION_COLOR));
+    SkeletonNode::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
 
     _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 8, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
     _customCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, 12, cocos2d::CustomCommand::BufferUsage::STATIC);
@@ -81,11 +63,14 @@ bool SkeletonNode::init()
                                  5, 7, 6};
     _customCommand.updateIndexBuffer(indices, sizeof(indices));
 
-    // init _batchBoneCommand
-    _batchBoneCommand.getPipelineDescriptor().programState = _programState;
-
     _rootSkeleton = this;
     return true;
+}
+
+void SkeletonNode::setProgramState(cocos2d::backend::ProgramState* programState)
+{
+    BoneNode::setProgramState(programState);
+    _batchBoneCommand.setProgramState(_programState);
 }
 
 cocos2d::Rect SkeletonNode::getBoundingBox() const
@@ -225,9 +210,12 @@ void SkeletonNode::visit(cocos2d::Renderer *renderer, const cocos2d::Mat4& paren
     {
         this->draw(renderer, _modelViewTransform, flags);
         // batch draw all sub bones
-        _batchBoneCommand.init(_globalZOrder, _blendFunc);
-        renderer->addCommand(&_batchBoneCommand);
         batchDrawAllSubBones();
+        if (_batchedVeticesCount > 0)
+        {
+            _batchBoneCommand.init(_globalZOrder, _blendFunc);
+            renderer->addCommand(&_batchBoneCommand);
+        }
     }
     _director->popMatrix(cocos2d::MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
     // FIX ME: Why need to set _orderOfArrival to 0??
@@ -250,8 +238,10 @@ void SkeletonNode::draw(cocos2d::Renderer *renderer, const cocos2d::Mat4 &transf
     }
     _customCommand.updateVertexBuffer(_vertexData, sizeof(_vertexData));
 
+    // The vertices are in world space already.
     // custom command and batched draw command share the same program state, so just set one time.
-    _programState->setUniform(_mvpLocation, transform.m, sizeof(transform.m));
+    const auto& projection = _director->getMatrix(cocos2d::MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    _programState->setUniform(_mvpLocation, projection.m, sizeof(projection.m));
 }
 
 void SkeletonNode::batchDrawAllSubBones()
@@ -264,7 +254,25 @@ void SkeletonNode::batchDrawAllSubBones()
         batchBoneDrawToSkeleton(bone);
     }
 
-    _batchBoneCommand.createVertexBuffer(sizeof(VertexData), _batchedVeticesCount, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+    if (_batchedVeticesCount == 0)
+        return;
+
+    if (_batchedVeticesCount > static_cast<int>(_batchBoneCommand.getVertexCapacity()))
+    {
+        // Every bone is a quad of two triangles.
+        const auto bones = _batchedVeticesCount / 4;
+        std::vector<unsigned short> indices;
+        indices.reserve(bones * 6);
+        for (int bone = 0; bone < bones; ++bone)
+        {
+            for (int corner : {0, 1, 2, 0, 2, 3})
+                indices.push_back(static_cast<unsigned short>(bone * 4 + corner));
+        }
+        _batchBoneCommand.createVertexBuffer(sizeof(VertexData), _batchedVeticesCount, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+        _batchBoneCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, indices.size(), cocos2d::CustomCommand::BufferUsage::STATIC);
+        _batchBoneCommand.updateIndexBuffer(indices.data(), sizeof(indices[0]) * indices.size());
+    }
+    _batchBoneCommand.setIndexDrawInfo(0, _batchedVeticesCount / 4 * 6);
     _batchBoneCommand.updateVertexBuffer(_batchedBoneVertexData.data(), sizeof(VertexData) * _batchedVeticesCount);
 
 #ifdef CC_STUDIO_ENABLED_VIEW
@@ -278,21 +286,6 @@ void SkeletonNode::batchDrawAllSubBones()
 //        glDrawArrays(GL_LINE_LOOP, i, 4);
 //    }
 //    CC_INCREMENT_GL_DRAWN_BATCHES_AND_VERTICES(1, _batchedVeticesCount);
-#else
-    unsigned short* indices = (unsigned short*)malloc(sizeof(unsigned short) * _batchedVeticesCount);
-    for (int i = 0; i < _batchedVeticesCount; i += 4)
-    {
-        *indices++ = i;
-        *indices++ = i + 1;
-        *indices++ = i + 2;
-
-        *indices++ = i;
-        *indices++ = i + 2;
-        *indices++ = i + 3;
-    }
-    _batchBoneCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, _batchedVeticesCount, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
-    _batchBoneCommand.updateIndexBuffer(indices, sizeof(unsigned short) * _batchedVeticesCount);
-    free(indices);
 #endif //CC_STUDIO_ENABLED_VIEW
 }
 

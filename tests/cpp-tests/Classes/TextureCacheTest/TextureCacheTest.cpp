@@ -73,6 +73,12 @@ TextureCacheTest::TextureCacheTest()
     Director::getInstance()->getTextureCache()->addImageAsync("Images/blocks.png", CC_CALLBACK_1(TextureCacheTest::loadingCallBack, this));
 }
 
+TextureCacheTest::~TextureCacheTest()
+{
+    // The callbacks refer to this scene, which can be left before all images are loaded.
+    Director::getInstance()->getTextureCache()->unbindAllImageAsync();
+}
+
 void TextureCacheTest::loadingCallBack(cocos2d::Texture2D *texture)
 {
     ++_numberOfLoadedSprites;
@@ -185,6 +191,12 @@ TextureCacheUnbindTest::TextureCacheUnbindTest()
        CC_CALLBACK_1(TextureCacheUnbindTest::textureLoadedB, this),
        "B");
     cache->unbindImageAsync("A");
+}
+
+TextureCacheUnbindTest::~TextureCacheUnbindTest()
+{
+    // The callback would use this scene when it is left before the image is loaded.
+    Director::getInstance()->getTextureCache()->unbindImageAsync("B");
 }
 
 void TextureCacheUnbindTest::textureLoadedA(Texture2D* texture)

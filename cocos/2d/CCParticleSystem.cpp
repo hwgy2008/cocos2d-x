@@ -862,6 +862,15 @@ bool ParticleSystem::isFull()
 }
 
 // ParticleSystem - MainLoop
+/** Adds what changes in a frame. The compiler can do several at once, because it knows that the arrays are not the same. */
+static void advance(float* __restrict values, const float* __restrict deltas, float dt, int count)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        values[i] += deltas[i] * dt;
+    }
+}
+
 void ParticleSystem::update(float dt)
 {
     CC_PROFILER_START_CATEGORY(kProfilerCategoryParticles , "CCParticleSystem - update");
@@ -934,7 +943,8 @@ void ParticleSystem::update(float dt)
                 particle_point tmp, radial = {0.0f, 0.0f}, tangential;
                 
                 // radial acceleration
-                if (_particleData.posx[i] || _particleData.posy[i])
+                const bool isAccelerated = _particleData.modeA.radialAccel[i] || _particleData.modeA.tangentialAccel[i];
+                if (isAccelerated && (_particleData.posx[i] || _particleData.posy[i]))
                 {
                     normalize_point(_particleData.posx[i], _particleData.posy[i], &radial);
                 }
@@ -974,15 +984,8 @@ void ParticleSystem::update(float dt)
             //And every property's memory of the particle system is continuous,
             //for the purpose of improving cache hit rate, we should process only one property in one for-loop AFAP.
             //It was proved to be effective especially for low-end machine. 
-            for (int i = 0; i < _particleCount; ++i)
-            {
-                _particleData.modeB.angle[i] += _particleData.modeB.degreesPerSecond[i] * dt;
-            }
-            
-            for (int i = 0; i < _particleCount; ++i)
-            {
-                _particleData.modeB.radius[i] += _particleData.modeB.deltaRadius[i] * dt;
-            }
+            advance(_particleData.modeB.angle, _particleData.modeB.degreesPerSecond, dt, _particleCount);
+            advance(_particleData.modeB.radius, _particleData.modeB.deltaRadius, dt, _particleCount);
             
             for (int i = 0; i < _particleCount; ++i)
             {
@@ -995,36 +998,18 @@ void ParticleSystem::update(float dt)
         }
         
         //color r,g,b,a
-        for (int i = 0 ; i < _particleCount; ++i)
-        {
-            _particleData.colorR[i] += _particleData.deltaColorR[i] * dt;
-        }
-        
-        for (int i = 0 ; i < _particleCount; ++i)
-        {
-            _particleData.colorG[i] += _particleData.deltaColorG[i] * dt;
-        }
-        
-        for (int i = 0 ; i < _particleCount; ++i)
-        {
-            _particleData.colorB[i] += _particleData.deltaColorB[i] * dt;
-        }
-        
-        for (int i = 0 ; i < _particleCount; ++i)
-        {
-            _particleData.colorA[i] += _particleData.deltaColorA[i] * dt;
-        }
+        advance(_particleData.colorR, _particleData.deltaColorR, dt, _particleCount);
+        advance(_particleData.colorG, _particleData.deltaColorG, dt, _particleCount);
+        advance(_particleData.colorB, _particleData.deltaColorB, dt, _particleCount);
+        advance(_particleData.colorA, _particleData.deltaColorA, dt, _particleCount);
         //size
+        advance(_particleData.size, _particleData.deltaSize, dt, _particleCount);
         for (int i = 0 ; i < _particleCount; ++i)
         {
-            _particleData.size[i] += (_particleData.deltaSize[i] * dt);
             _particleData.size[i] = MAX(0, _particleData.size[i]);
         }
         //angle
-        for (int i = 0 ; i < _particleCount; ++i)
-        {
-            _particleData.rotation[i] += _particleData.deltaRotation[i] * dt;
-        }
+        advance(_particleData.rotation, _particleData.deltaRotation, dt, _particleCount);
         
         updateParticleQuads();
         _transformSystemDirty = false;

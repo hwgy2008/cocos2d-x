@@ -57,9 +57,9 @@ namespace spine {
 		
 		~TwoColorTrianglesCommand();
 
-        void init(float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags);
+        void init(float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, cocos2d::backend::ProgramState* programState = nullptr);
 
-        void updateCommandPipelineDescriptor();
+        void updateCommandPipelineDescriptor(cocos2d::backend::ProgramState* programState = nullptr);
 
         inline cocos2d::backend::TextureBackend* getTexture() const { return _texture; }
 
@@ -118,7 +118,12 @@ namespace spine {
 		unsigned short* allocateIndices(uint32_t numIndices);
 		void deallocateIndices(uint32_t numIndices);
 
-        TwoColorTrianglesCommand* addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags);
+        /// Without a program state, the one for two colors is used. Another one has to come from createProgramState().
+        TwoColorTrianglesCommand* addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, cocos2d::backend::ProgramState* programState = nullptr);
+
+        /// Returns a copy of a program state that draws the vertices of the batch with a texture. The caller has to release it.
+        /// The program can be written for two colors (u_PMatrix, a_texCoords, a_color2) or for sprites (u_MVPMatrix, a_texCoord).
+        static cocos2d::backend::ProgramState* createProgramState(const cocos2d::backend::ProgramState& source, cocos2d::Texture2D* texture, const cocos2d::Mat4& mv);
 
         void batch(cocos2d::Renderer* renderer, TwoColorTrianglesCommand* command);
 

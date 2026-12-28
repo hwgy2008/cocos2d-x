@@ -24,6 +24,7 @@
  ****************************************************************************/
 
 #include "renderer/CCTextureCube.h"
+#include "base/CCRefPtr.h"
 #include "platform/CCImage.h"
 #include "platform/CCFileUtils.h"
 #include "renderer/backend/Texture.h"
@@ -140,8 +141,8 @@ Image* createImage(const std::string& path)
         image = new (std::nothrow) Image();
         CC_BREAK_IF(nullptr == image);
 
-        bool bRet = image->initWithImageFile(fullpath);
-        CC_BREAK_IF(!bRet);
+        if (!image->initWithImageFile(fullpath))
+            CC_SAFE_RELEASE_NULL(image);
     }
     while (0);
 
@@ -155,6 +156,8 @@ TextureCube::TextureCube()
 
 TextureCube::~TextureCube()
 {
+    if (_texture)
+        _texture->setContentSource(nullptr);
     CC_SAFE_RELEASE_NULL(_texture);
 }
 
@@ -183,19 +186,23 @@ bool TextureCube::init(const std::string& positive_x, const std::string& negativ
     _imgPath[4] = positive_z;
     _imgPath[5] = negative_z;
 
-    std::vector<Image*> images(6);
+    return uploadFaces();
+}
 
-    images[0] = createImage(positive_x);
-    images[1] = createImage(negative_x);
-    images[2] = createImage(positive_y);
-    images[3] = createImage(negative_y);
-    images[4] = createImage(positive_z);
-    images[5] = createImage(negative_z);
+bool TextureCube::uploadFaces()
+{
+    std::vector<RefPtr<Image>> images(6);
+    for (int i = 0; i < 6; i++)
+    {
+        images[i].weakAssign(createImage(_imgPath[i]));
+        if (!images[i])
+            return false;
+    }
 
     int imageSize = images[0]->getHeight();
     for (int i = 0; i < 6; i++)
     {
-        Image* img = images[i];
+        Image* img = images[i].get();
         if(img->getWidth() != img->getHeight())
         {
             CCASSERT(false, "TextureCubemap: width should be equal to height!");
@@ -208,19 +215,25 @@ bool TextureCube::init(const std::string& positive_x, const std::string& negativ
         }
     }
 
-    backend::TextureDescriptor textureDescriptor;
-    textureDescriptor.width = textureDescriptor.height = imageSize;
-    textureDescriptor.textureType = backend::TextureType::TEXTURE_CUBE;
-    textureDescriptor.samplerDescriptor.minFilter = backend::SamplerFilter::LINEAR;
-    textureDescriptor.samplerDescriptor.magFilter = backend::SamplerFilter::LINEAR;
-    textureDescriptor.samplerDescriptor.sAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
-    textureDescriptor.samplerDescriptor.tAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
-    _texture = static_cast<backend::TextureCubemapBackend*>(backend::Device::getInstance()->newTexture(textureDescriptor));
+    if (!_texture)
+    {
+        backend::TextureDescriptor textureDescriptor;
+        textureDescriptor.width = textureDescriptor.height = imageSize;
+        textureDescriptor.textureType = backend::TextureType::TEXTURE_CUBE;
+        textureDescriptor.samplerDescriptor.minFilter = backend::SamplerFilter::LINEAR;
+        textureDescriptor.samplerDescriptor.magFilter = backend::SamplerFilter::LINEAR;
+        textureDescriptor.samplerDescriptor.sAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
+        textureDescriptor.samplerDescriptor.tAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
+        _texture = static_cast<backend::TextureCubemapBackend*>(backend::Device::getInstance()->newTexture(textureDescriptor));
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+        _texture->setContentSource([this] { uploadFaces(); });
+#endif
+    }
     CCASSERT(_texture != nullptr, "TextureCubemap: texture can not be nullptr");
 
     for (int i = 0; i < 6; i++)
     {
-        Image* img = images[i];
+        Image* img = images[i].get();
 
         backend::PixelFormat  ePixelFmt;
         unsigned char*          pData = getImageData(img, ePixelFmt);
@@ -251,11 +264,6 @@ bool TextureCube::init(const std::string& positive_x, const std::string& negativ
             free(pData);
     }
 
-    for (auto img: images)
-    {
-        CC_SAFE_RELEASE(img);
-    }
-
     return true;
 }
 
@@ -266,7 +274,9 @@ void TextureCube::setTexParameters(const Texture2D::TexParams& texParams)
 
 bool TextureCube::reloadTexture()
 {
-    return init(_imgPath[0], _imgPath[1], _imgPath[2], _imgPath[3], _imgPath[4], _imgPath[5]);
+    if (_imgPath[0].empty())
+        return false;
+    return uploadFaces();
 }
 
 NS_CC_END

@@ -24,11 +24,11 @@ THE SOFTWARE.
 ****************************************************************************/
 #include "platform/android/CCApplication-android.h"
 #include "platform/android/CCGLViewImpl-android.h"
+#include "platform/android/CCWindowSurface-android.h"
 #include "base/CCDirector.h"
-#include "base/CCEventCustom.h"
-#include "base/CCEventType.h"
-#include "base/CCEventDispatcher.h"
-#include "renderer/CCTextureCache.h"
+#include "renderer/CCRenderer.h"
+#include "renderer/backend/Device.h"
+#include "renderer/backend/thread/FrameScheduler.h"
 #include "platform/android/jni/JniHelper.h"
 #include "network/CCDownloader-android.h"
 
@@ -82,21 +82,20 @@ JNIEXPORT void Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeInit(JNIEnv*  env, j
 {
     auto director = cocos2d::Director::getInstance();
     auto glview = director->getOpenGLView();
+    cocos2d::WindowSurface::getInstance().followView(true);
     if (!glview)
     {
+        // The capabilities are asked for in the context that shows the window. Renderer::startRenderThread gives the
+        // thread of the view its own one back.
+        auto& surface = cocos2d::WindowSurface::getInstance();
+        if (surface.isAvailable())
+            surface.attachToThread();
+
         glview = cocos2d::GLViewImpl::create("Android app");
         glview->setFrameSize(w, h);
         director->setOpenGLView(glview);
 
         cocos2d::Application::getInstance()->run();
-    }
-    else
-    {
-        cocos2d::Director::getInstance()->resetMatrixStack();
-        cocos2d::EventCustom recreatedEvent(EVENT_RENDERER_RECREATED);
-        director->getEventDispatcher()->dispatchEvent(&recreatedEvent);
-        director->setGLDefaultValues();
-        cocos2d::VolatileTextureMgr::reloadAllTextures();
     }
     cocos2d::network::_preloadJavaDownloaderClass();
 }

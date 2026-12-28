@@ -47,53 +47,7 @@ using std::max;
 #define MAX_VERTICES 64000
 #define MAX_INDICES 64000
 
-#define STRINGIFY(A)  #A
-
 namespace {
-
-    const char* TWO_COLOR_TINT_VERTEX_SHADER = STRINGIFY(
-    uniform mat4 u_PMatrix;
-    attribute vec4 a_position;
-    attribute vec4 a_color;
-    attribute vec4 a_color2;
-    attribute vec2 a_texCoords;
-
-    \n#ifdef GL_ES\n
-        varying lowp vec4 v_light;
-    varying lowp vec4 v_dark;
-    varying mediump vec2 v_texCoord;
-    \n#else\n
-        varying vec4 v_light;
-    varying vec4 v_dark;
-    varying vec2 v_texCoord;
-
-    \n#endif\n
-
-        void main() {
-        v_light = a_color;
-        v_dark = a_color2;
-        v_texCoord = a_texCoords;
-        gl_Position = u_PMatrix * a_position;
-    }
-    );
-
-    const char* TWO_COLOR_TINT_FRAGMENT_SHADER = STRINGIFY(
-        \n#ifdef GL_ES\n
-        precision lowp float;
-    \n#endif\n
-        uniform sampler2D u_texture;
-    varying vec4 v_light;
-    varying vec4 v_dark;
-    varying vec2 v_texCoord;
-
-    void main() {
-        vec4 texColor = texture2D(u_texture, v_texCoord);
-        float alpha = texColor.a * v_light.a;
-        gl_FragColor.a = alpha;
-        gl_FragColor.rgb = ((texColor.a - 1.0) * v_dark.a + 1.0 - texColor.rgb) * v_dark.rgb + texColor.rgb * v_light.rgb;
-    }
-    );
-
 
     std::shared_ptr<backend::ProgramState>  __twoColorProgramState = nullptr;
     backend::UniformLocation                __locPMatrix;
@@ -105,7 +59,7 @@ namespace {
         {
             return;
         }
-        auto program = backend::Device::getInstance()->newProgram(TWO_COLOR_TINT_VERTEX_SHADER, TWO_COLOR_TINT_FRAGMENT_SHADER);
+        auto program = backend::Device::getInstance()->newProgram(spineTwoColorTint_vert, spineTwoColorTint_frag);
         auto* programState = new backend::ProgramState(program);
         program->autorelease();
 
@@ -136,15 +90,18 @@ TwoColorTrianglesCommand::TwoColorTrianglesCommand() :_materialID(0), _texture(n
 	_type = RenderCommand::Type::CUSTOM_COMMAND;
 }
 
-void TwoColorTrianglesCommand::init(float globalOrder, cocos2d::Texture2D *texture, BlendFunc blendType, const TwoColorTriangles& triangles, const Mat4& mv, uint32_t flags) {
+void TwoColorTrianglesCommand::init(float globalOrder, cocos2d::Texture2D *texture, BlendFunc blendType, const TwoColorTriangles& triangles, const Mat4& mv, uint32_t flags, backend::ProgramState* programState) {
 
-    updateCommandPipelineDescriptor();
-    const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    updateCommandPipelineDescriptor(programState);
+    if (!programState)
+    {
+        const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
 
-    auto finalMatrix = projectionMat * mv;
+        auto finalMatrix = projectionMat * mv;
 
-    _programState->setUniform(_locPMatrix, finalMatrix.m, sizeof(finalMatrix.m));
-    _programState->setTexture(_locTexture, 0, texture->getBackendTexture());
+        _programState->setUniform(_locPMatrix, finalMatrix.m, sizeof(finalMatrix.m));
+        _programState->setTexture(_locTexture, 0, texture->getBackendTexture());
+    }
 
 
     RenderCommand::init(globalOrder, mv, flags);
@@ -177,15 +134,16 @@ void TwoColorTrianglesCommand::init(float globalOrder, cocos2d::Texture2D *textu
 
 
 
-void TwoColorTrianglesCommand::updateCommandPipelineDescriptor()
+void TwoColorTrianglesCommand::updateCommandPipelineDescriptor(backend::ProgramState* programState)
 {
     if (!__twoColorProgramState)
     {
         initTwoColorProgramState();
     }
 
+    CC_SAFE_RETAIN(programState);
     CC_SAFE_RELEASE_NULL(_programState);
-    _programState = __twoColorProgramState->clone();
+    _programState = programState ? programState : __twoColorProgramState->clone();
     _locPMatrix = __locPMatrix;
     _locTexture = __locTexture;
     _pipelineDescriptor.programState = _programState;
@@ -330,12 +288,35 @@ void SkeletonTwoColorBatch::deallocateIndices(uint32_t numIndices) {
 	_indices.setSize(_indices.size() - numIndices, 0);
 }
 
-TwoColorTrianglesCommand* SkeletonTwoColorBatch::addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags) {
+TwoColorTrianglesCommand* SkeletonTwoColorBatch::addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, backend::ProgramState* programState) {
 	TwoColorTrianglesCommand* command = nextFreeCommand();
-	command->init(globalOrder, texture, blendType, triangles, mv, flags);
+	command->init(globalOrder, texture, blendType, triangles, mv, flags, programState);
     command->updateVertexAndIndexBuffer(renderer, triangles.verts, triangles.vertCount, triangles.indices, triangles.indexCount);
 	renderer->addCommand(command);
 	return command;
+}
+
+backend::ProgramState* SkeletonTwoColorBatch::createProgramState(const backend::ProgramState& source, cocos2d::Texture2D* texture, const cocos2d::Mat4& mv) {
+    auto programState = source.clone();
+    programState->shareVertexLayout(nullptr); // it belongs to the source as well
+    // What the program does not have is left out.
+    auto layout = programState->getVertexLayout();
+    layout->setAttribute("a_position", programState->getAttributeLocation("a_position"), backend::VertexFormat::FLOAT3, offsetof(V3F_C4B_C4B_T2F, position), false);
+    layout->setAttribute("a_color", programState->getAttributeLocation("a_color"), backend::VertexFormat::UBYTE4, offsetof(V3F_C4B_C4B_T2F, color), true);
+    layout->setAttribute("a_color2", programState->getAttributeLocation("a_color2"), backend::VertexFormat::UBYTE4, offsetof(V3F_C4B_C4B_T2F, color2), true);
+    for (const char* name : {"a_texCoords", "a_texCoord"})
+        layout->setAttribute(name, programState->getAttributeLocation(name), backend::VertexFormat::FLOAT2, offsetof(V3F_C4B_C4B_T2F, texCoords), false);
+    layout->setLayout(sizeof(V3F_C4B_C4B_T2F));
+
+    const auto matrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION) * mv;
+    for (const char* name : {"u_PMatrix", "u_MVPMatrix"})
+    {
+        auto location = programState->getUniformLocation(name);
+        if (location)
+            programState->setUniform(location, matrix.m, sizeof(matrix.m));
+    }
+    programState->setTexture(programState->getUniformLocation("u_texture"), 0, texture->getBackendTexture());
+    return programState;
 }
 
 void SkeletonTwoColorBatch::batch (cocos2d::Renderer *renderer, TwoColorTrianglesCommand* command) {

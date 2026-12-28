@@ -67,15 +67,6 @@ public:
     void init(float globalZOrder);
 
     void init(float globalZOrder, const Mat4 &transform);
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    void listenRendererRecreated(EventCustom* event);
-#endif
-
-protected:
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _rendererRecreatedListener;
-#endif
 };
 
 NS_CC_END

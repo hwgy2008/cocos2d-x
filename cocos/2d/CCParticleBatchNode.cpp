@@ -47,12 +47,22 @@ NS_CC_BEGIN
 
 ParticleBatchNode::ParticleBatchNode()
 {
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
-    _mvpMatrixLocaiton = pipelineDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    _textureLocation = pipelineDescriptor.programState->getUniformLocation("u_texture");
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    ParticleBatchNode::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+
+    _customCommand.setDrawType(CustomCommand::DrawType::ELEMENT);
+    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
+}
+
+void ParticleBatchNode::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    _mvpMatrixLocaiton = _programState->getUniformLocation("u_MVPMatrix");
+    _textureLocation = _programState->getUniformLocation("u_texture");
     
     auto layout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
@@ -72,9 +82,6 @@ ParticleBatchNode::ParticleBatchNode()
         layout->setAttribute("a_color", iter->second.location, backend::VertexFormat::UBYTE4, offsetof(V3F_C4B_T2F, colors), true);
     }
     layout->setLayout(sizeof(V3F_C4B_T2F));
-
-    _customCommand.setDrawType(CustomCommand::DrawType::ELEMENT);
-    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
 }
 
 ParticleBatchNode::~ParticleBatchNode()
@@ -442,18 +449,18 @@ void ParticleBatchNode::draw(Renderer* renderer, const Mat4 & transform, uint32_
     programState->setUniform(_mvpMatrixLocaiton, finalMat.m, sizeof(finalMat.m));
     programState->setTexture(_textureLocation, 0, _textureAtlas->getTexture()->getBackendTexture());
 
-    if (_textureAtlas->isDirty())
+    // The particle systems write the quads without marking the atlas dirty, so they are uploaded every frame.
+    const auto quads = _textureAtlas->getQuads();
+    const auto totalQuads = (std::size_t)_textureAtlas->getTotalQuads();
+    const auto capacity = (std::size_t)_textureAtlas->getCapacity();
+    if (_customCommand.getVertexCapacity() != capacity)
     {
-        const auto& quads = _textureAtlas->getQuads();
-        unsigned int capacity = (unsigned int)_textureAtlas->getCapacity();
-        const auto& indices = _textureAtlas->getIndices();
-        
-        _customCommand.createVertexBuffer((unsigned int)(sizeof(quads[0]) ), capacity, CustomCommand::BufferUsage::STATIC);
-        _customCommand.updateVertexBuffer(quads, sizeof(quads[0]) * capacity);
-        
-        _customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT , capacity * 6, CustomCommand::BufferUsage::STATIC);
-        _customCommand.updateIndexBuffer(indices, sizeof(indices[0]) * capacity * 6);
+        _customCommand.createVertexBuffer(sizeof(quads[0]), capacity, CustomCommand::BufferUsage::DYNAMIC);
+        _customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, capacity * 6, CustomCommand::BufferUsage::STATIC);
+        _customCommand.updateIndexBuffer(_textureAtlas->getIndices(), sizeof(_textureAtlas->getIndices()[0]) * capacity * 6);
     }
+    _customCommand.updateVertexBuffer(quads, sizeof(quads[0]) * totalQuads);
+    _customCommand.setIndexDrawInfo(0, totalQuads * 6);
         
     renderer->addCommand(&_customCommand);
     

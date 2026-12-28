@@ -1,0 +1,29 @@
+// Builds the shaders of a game for Vulkan and adds them to its assets. Apply it at the end of the build.gradle of the app:
+//
+//     ext.shaderFolders = ["${projectDir}/../../Resources"]
+//     apply from: "<engine>/tools/ccshader/shaders.gradle"
+//
+// It uses the built tool in prebuilt/, or the one the environment variable CCSHADER names. Without any the game has no
+// shaders for Vulkan. It then still runs, because OpenGL ES compiles them on the device.
+
+import org.gradle.internal.os.OperatingSystem
+
+def toolFolder = buildscript.sourceFile.parentFile
+def system = OperatingSystem.current()
+def name = system.isWindows() ? "windows-x86_64/ccshader.exe" : system.isMacOsX() ? "darwin-x86_64/ccshader" : "linux-x86_64/ccshader"
+def tool = System.getenv("CCSHADER") ? file(System.getenv("CCSHADER")) : new File(toolFolder, "prebuilt/${name}")
+def shaderAssets = file("${buildDir}/generated/shaders")
+
+if (tool.exists()) {
+    android.sourceSets.main.assets.srcDir shaderAssets
+    tasks.register("buildVulkanShaders", Exec) {
+        doFirst { shaderAssets.mkdirs() }
+        commandLine([tool.path, "build", "--platform", "android-vulkan",
+            "--engine", new File(toolFolder, "../../cocos/renderer/shaders/programs.txt").canonicalPath,
+            "--cache", file("${buildDir}/ccshader-cache").path,
+            "--out", new File(shaderAssets, "shaders-android-vulkan.ccsl").path] + shaderFolders.collect { file(it).path })
+    }
+    tasks.getByName("preBuild").dependsOn "buildVulkanShaders"
+} else {
+    logger.warn("${tool} does not exist, so this app cannot draw with Vulkan. See tools/ccshader/README.md.")
+}

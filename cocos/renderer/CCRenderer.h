@@ -24,6 +24,8 @@
  ****************************************************************************/
 #pragma once
 
+#include <functional>
+#include <memory>
 #include <vector>
 #include <stack>
 #include <array>
@@ -31,6 +33,7 @@
 
 #include "platform/CCPlatformMacros.h"
 #include "renderer/CCRenderCommand.h"
+#include "renderer/CCTrianglesBatcher.h"
 #include "renderer/backend/Types.h"
 
 /**
@@ -47,12 +50,11 @@ namespace backend
 {
     class Buffer;
     class CommandBuffer;
-    class RenderPipeline;
-    class RenderPass;
-    struct RenderPipelineDescriptor;
 }
 
+class Camera;
 class EventListenerCustom;
+class GLView;
 class TrianglesCommand;
 class MeshCommand;
 class GroupCommand;
@@ -97,8 +99,13 @@ public:
     void sort();
     /**Treat sorted commands as an array, access them one by one.*/
     RenderCommand* operator[](ssize_t index) const;
+    /**Remove a command, wherever it is. While the queue is rendered it leaves a nullptr behind.*/
+    bool remove(RenderCommand* command, bool isRendering);
     /**Clear all rendered commands.*/
     void clear();
+    /**Whether it was used since the last clear(). Tells the renderer once which queues it has to look at.*/
+    bool isUsed() const { return _isUsed; }
+    void setUsed() { _isUsed = true; }
     /**Realloc command queues and reserve with given size. Note: this clears any existing commands.*/
     void realloc(size_t reserveSize);
     /**Get a sub group of the render queue.*/
@@ -116,10 +123,28 @@ protected:
     bool _isDepthEnabled;
     /**Depth buffer write state.*/
     bool _isDepthWrite;
+    bool _isUsed = false;
 };
 
 class GroupCommandManager;
 
+
+/** Which thread talks to the graphics API. */
+enum class RenderThreadMode
+{
+    AUTO,            ///< A separate render thread if the device has more than one core and the GLView supports it.
+    SINGLE_THREADED, ///< Everything on the main thread. Native graphics calls in CallbackCommand keep working.
+    MULTI_THREADED,  ///< A separate render thread; falls back to the main thread, with a log message, if that is impossible.
+};
+
+/** The graphics API the engine draws with. */
+enum class RenderBackend
+{
+    AUTO,   ///< What is proven best for the platform: Metal on Apple systems, OpenGL on all others.
+    OPENGL, ///< OpenGL, or OpenGL ES on mobile devices.
+    VULKAN, ///< Vulkan 1.1 on Windows and Android. OpenGL is used, with a log message, if that is impossible.
+    METAL,
+};
 
 /* Class responsible for the rendering in.
 
@@ -145,6 +170,51 @@ public:
     //TODO: manage GLView inside Render itself
     void init();
 
+    /**
+     * Chooses the threading mode. Call it before the GLView is passed to Director::setOpenGLView, for example in
+     * AppDelegate::initGLContextAttrs. The default is AUTO.
+     * @return False when it is too late; the mode then stays unchanged.
+     */
+    static bool setRenderThreadMode(RenderThreadMode mode);
+    /** Whether the mode asks for a render thread on this machine. It still runs without one if starting it fails. */
+    static bool prefersRenderThread();
+    /** The mode in effect: SINGLE_THREADED or MULTI_THREADED. */
+    RenderThreadMode getActiveRenderThreadMode() const;
+
+    /**
+     * Chooses the graphics API. Call it before the GLView is created, for example in AppDelegate::initGLContextAttrs. The
+     * default is AUTO. Vulkan needs shaders that were built with the game, see tools/ccshader/README.md, and does not
+     * execute OpenGL calls of the game.
+     * @return False when it is too late; the choice then stays unchanged.
+     */
+    static bool setRenderBackend(RenderBackend backend);
+    static RenderBackend getPreferredRenderBackend();
+    /** The API in use. Can differ from the preferred one after the GLView was created. */
+    static RenderBackend getActiveRenderBackend();
+
+    /**
+     * How many finished frames may wait for the render thread: 1 overlaps both threads for the highest frame rate,
+     * 0 gives the input latency of single threaded rendering. Takes effect with the next frame. The default is 1.
+     * @return False for any other value.
+     */
+    bool setMaxFramesAhead(int frames);
+
+    /** Moves rendering to its own thread if the mode asks for it and `view` allows it. Called by Director. */
+    void startRenderThread(GLView* view);
+
+    /**
+     * For the platform code, after it told the game that the app goes to the background: keeps what only the graphics
+     * context knows, answers those who wait for pixels, and frees memory that is not needed until the app comes back.
+     */
+    void prepareForBackground();
+    /** For the platform code, before it tells the game that the app is back: restores everything if the context is gone. */
+    void returnToForeground();
+    /**
+     * Restores everything if the graphics context was replaced, then dispatches EVENT_RENDERER_RECREATED. Called at the
+     * beginning of every frame, and by platforms that learn about it at another time.
+     */
+    void recoverContext();
+
     /** Adds a `RenderComamnd` into the renderer */
     void addCommand(RenderCommand* command);
 
@@ -163,8 +233,43 @@ public:
     /** Renders into the GLView all the queued `RenderCommand` objects */
     void render();
 
+    /**
+     * Renders what was recorded outside of a scene, for example into a RenderTexture in an update. It does not depend on
+     * the scene, and until that is drawn the nodes can be changed, drawn once more or be gone. Does nothing while a scene
+     * is visited or a group is open, because the order of commands matters there.
+     */
+    void renderIfOutsideOfScene();
+
+    /** The global order of a command that is rendered before all others of its group, for example a clear. */
+    static constexpr float FIRST_IN_GROUP = -3.0e38f;
+
+    /**
+     * Gives up memory with vertices or indices that queued commands may still point to. It is freed when they are rendered,
+     * at once if there are none. For nodes that replace such memory after they were visited.
+     * @js NA
+     * @lua NA
+     */
+    static void releaseAfterRendering(std::shared_ptr<void> memory);
+    static void freeAfterRendering(void* memory); ///< The same for memory of malloc().
+
     /** Cleans all `RenderCommand`s in the queue */
     void clean();
+
+    /**
+     * Sets whether consecutive sprites and texts are drawn with one draw call if they only differ in their texture. That costs the
+     * GPU slightly more per pixel, so it is only done where it saves several calls at once. Enabled by default.
+     */
+    void setMultiTextureBatchingEnabled(bool enabled) { _trianglesBatcher.setMultiTextureBatchingEnabled(enabled); }
+    bool isMultiTextureBatchingEnabled() const { return _trianglesBatcher.isMultiTextureBatchingEnabled(); }
+    /**
+     * Sets whether sprites and texts that stand still for some frames stay on the GPU instead of being transformed and uploaded
+     * again in every frame. The picture is the same. Takes up to 8 MB. Enabled by default, except with Metal, where nobody has
+     * tried it yet.
+     */
+    void setStillTrianglesKept(bool kept) { _trianglesBatcher.setStillTrianglesKept(kept); }
+    bool areStillTrianglesKept() const { return _trianglesBatcher.areStillTrianglesKept(); }
+    /** Whether text can be drawn together with sprites, see TrianglesCommand::setTextureContent(). */
+    bool canBatchText() const { return _trianglesBatcher.canDrawText(); }
 
     /* returns the number of drawn batches in the last frame */
     ssize_t getDrawnBatches() const { return _drawnBatches; }
@@ -186,6 +291,20 @@ public:
                         can be the same value.
      */
     void setRenderTarget(RenderTargetFlag flags, Texture2D* colorAttachment, Texture2D* depthAttachment, Texture2D* stencilAttachment);
+
+    /**
+     * Sets other render targets until popRenderTarget() brings back the current ones. The viewport and the clipping belong
+     * to a render target: `viewport` is the one of the new targets, and nothing is clipped at first. Use both in callbacks
+     * of render commands.
+     */
+    void pushRenderTarget(RenderTargetFlag flags, Texture2D* colorAttachment, Texture2D* depthAttachment, Texture2D* stencilAttachment, const Viewport& viewport);
+    void popRenderTarget();
+    /**
+     * Gives the current render targets a stencil if they have none. Without it nothing can be clipped by a stencil in them,
+     * and what should only change the stencil becomes visible. The stencil is empty and is there until the next change of the
+     * render targets. Use in callbacks of render commands.
+     */
+    void requireStencil();
     /**
     Set clear values for each attachment.
     @flags Flags to indicate which attachment clear value to be modified.
@@ -402,49 +521,56 @@ public:
     bool getScissorTest() const; ///< Get whether scissor test is enabled or not.
     const ScissorRect& getScissorRect() const; ///< Get scissor rectangle.
 
+    /**
+     * Gets a number that stands for what checkVisibility() compares with while nodes are visited, 0 at other times.
+     * The result for a node that did not move is the same as long as it is.
+     */
+    uint32_t getCullingId() const { return _culling.camera ? _cullingId : 0; }
+
+    /**
+     * Same as checkVisibility(), but only asks again when the answer can have changed.
+     * @param isVisible What was returned for the node the last time.
+     * @param cullingId Kept by the node, 0 at first.
+     * @param isTransformUpdated Whether `transform` or `size` changed since then.
+     */
+    bool updateVisibility(bool isVisible, uint32_t& cullingId, const Mat4& transform, const Size& size, bool isTransformUpdated);
+
     /** returns whether or not a rectangle is visible or not */
     bool checkVisibility(const Mat4& transform, const Size& size);
     
 protected:
     friend class Director;
-    friend class GroupCommand;
+    friend class Scene;
 
-    /**
-     * Create and reuse vertex and index buffer for triangleCommand.
-     * When queued vertex or index count exceed the limited value, a new vertex or index buffer will be created.
-     */
-    class TriangleCommandBufferManager
+    /// What checkVisibility() compares nodes with.
+    struct Culling
     {
-    public:
-        ~TriangleCommandBufferManager();
-
-        /**
-         * Create a new vertex buffer and a index buffer and push it to cache.
-         * @note Should invoke firstly.
-         */
-        void init();
-
-        /**
-         * Reset avalable buffer index to zero.
-         * That means when get vertex buffer or index buffer, the earliest created buffer object in the cache will be returned.
-         */
-        void putbackAllBuffers();
-
-        /**
-         * Buffer will be created If next buffer unavailable in the cache, otherwise set the buffer index in order to get the next available buffer.
-         */
-        void prepareNextBuffer();
-
-        backend::Buffer* getVertexBuffer() const; ///< Get the vertex buffer.
-        backend::Buffer* getIndexBuffer() const; ///< Get the index buffer.
-
-    private:
-        void createBuffer();
-
-        int _currentBufferIndex = 0;
-        std::vector<backend::Buffer*> _vertexBufferPool;
-        std::vector<backend::Buffer*> _indexBufferPool;
+        const Camera* camera = nullptr;
+        Mat4 viewProjection;
+        Rect visibleRect;
+        Size winSize;
     };
+    void prepareCulling(const Camera* camera, Culling& culling) const;
+    /// Nodes are visited until endVisit(). All of them can use what is determined about the camera here, which is nullptr if there is none.
+    void beginVisit(const Camera* camera);
+    void endVisit();
+    bool _isVisiting = false;
+    Culling _culling;
+    uint32_t _cullingId = 0;
+    friend class GroupCommand;
+    friend class RenderCommand;
+    friend class StencilStateManager;
+
+    /// Changes whenever the queues are emptied. A command with this serial is in one of them.
+    static uint32_t s_queueSerial;
+    static Renderer* s_renderer;
+    static void removeCommand(RenderCommand* command);
+    static void removeGroup(GroupCommand* command);
+    /// A queued command does not own its program state, and its node can be given another one before it is rendered.
+    static void keepUntilRendered(backend::ProgramState* programState);
+    std::vector<backend::ProgramState*> _keptProgramStates;
+    std::vector<std::shared_ptr<void>> _releasedMemory;
+    bool _hasCommands = false;
 
     inline GroupCommandManager * getGroupCommandManager() const { return _groupCommandManager; }
     void drawBatchedTriangles();
@@ -452,6 +578,10 @@ protected:
     void drawMeshCommand(RenderCommand* command);
     void captureScreen(RenderCommand* command);
 
+    /// Runs user code between draws.
+    void runCallback(const RenderCommand* command, const std::function<void()>& callback);
+
+    void present(); /// Shows the frame, for views whose SurfaceHost is driven by the renderer.
     void beginFrame(); /// Indicate the begining of a frame
     void endFrame(); /// Finish a frame.
 
@@ -469,22 +599,11 @@ protected:
     void visitRenderQueue(RenderQueue& queue);
     void doVisitRenderQueue(const std::vector<RenderCommand*>&);
 
-    void fillVerticesAndIndices(const TrianglesCommand* cmd, unsigned int vertexBufferOffset);
     void beginRenderPass(RenderCommand*); /// Begin a render pass.
     
-    /**
-     * Building a programmable pipeline involves an expensive evaluation of GPU state.
-     * So a new render pipeline object will be created only if it hasn't been created before.
-     * @param pipelineDescriptor Specifies the pipeline descriptor.
-     * @param renderPassDescriptor Specifies the render pass descriptor.
-     */
-    void setRenderPipeline(const PipelineDescriptor&, const backend::RenderPassDescriptor&);
-
     void pushStateBlock();
 
     void popStateBlock();
-
-    backend::RenderPipeline* _renderPipeline = nullptr;
 
     Viewport _viewport;
     CullMode _cullMode  = CullMode::NONE;
@@ -493,38 +612,19 @@ protected:
     std::stack<int> _commandGroupStack;
     
     std::vector<RenderQueue> _renderGroups;
+    std::vector<int> _usedRenderGroups; ///< Those with commands. There are as many groups as were ever needed at once.
 
-    std::vector<TrianglesCommand*> _queuedTriangleCommands;
+    TrianglesBatcher _trianglesBatcher;
 
-    //for TrianglesCommand
-    V3F_C4B_T2F _verts[VBO_SIZE];
-    unsigned short _indices[INDEX_VBO_SIZE];
-    backend::Buffer* _vertexBuffer = nullptr;
-    backend::Buffer* _indexBuffer = nullptr;
-    TriangleCommandBufferManager _triangleCommandBufferManager;
-    
+    struct ClearCommand;
+    std::vector<std::unique_ptr<ClearCommand>> _clearCommands;
+    size_t _usedClearCommands = 0;
+
     backend::CommandBuffer* _commandBuffer = nullptr;
     backend::RenderPassDescriptor _renderPassDescriptor;
     backend::DepthStencilDescriptor _depthStencilDescriptor;
 
-    // Internal structure that has the information for the batches
-    struct TriBatchToDraw
-    {
-        TrianglesCommand* cmd = nullptr;  // needed for the Material
-        unsigned int indicesToDraw = 0;
-        unsigned int offset = 0;
-    };
-    // capacity of the array of TriBatches
-    int _triBatchesToDrawCapacity = 500;
-    // the TriBatches
-    TriBatchToDraw* _triBatchesToDraw = nullptr;
-
-    unsigned int _queuedTotalVertexCount = 0;
-    unsigned int _queuedTotalIndexCount = 0;
-    unsigned int _queuedVertexCount = 0;
-    unsigned int _queuedIndexCount = 0;
-    unsigned int _filledIndex = 0;
-    unsigned int _filledVertex = 0;
+    int _framesUntilCopiesExpire = 0; ///< Of the render targets saved by prepareForBackground().
 
     // stats
     unsigned int _drawnBatches = 0;
@@ -559,6 +659,24 @@ protected:
     };
 
     std::deque<StateBlock> _stateBlockStack;
+
+    struct RenderTargetState
+    {
+        RenderTargetFlag flags;
+        Texture2D* colorAttachment;
+        Texture2D* depthAttachment;
+        Texture2D* stencilAttachment;
+        Viewport viewport;
+        ScissorState scissorState;
+        backend::DepthStencilDescriptor depthStencil;
+        unsigned int stencilRef;
+        int stencilLayer;
+    };
+    std::vector<RenderTargetState> _renderTargetStack;
+    int _stencilLayer = -1; ///< The one StencilStateManager uses. They are counted in every render target anew.
+
+    struct SpareStencil;
+    std::vector<SpareStencil> _spareStencils; ///< Lent to render targets that have none of their own.
 };
 
 NS_CC_END

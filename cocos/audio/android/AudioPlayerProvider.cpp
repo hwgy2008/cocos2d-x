@@ -154,7 +154,9 @@ IAudioPlayer *AudioPlayerProvider::getAudioPlayer(const std::string &audioFilePa
 
                 void* infoPtr = &info;
                 std::string url = info.url;
-                preloadEffect(info, [infoPtr, url, threadId, pcmData, isSucceed, isReturnFromCache, isPreloadFinished](bool succeed, PcmData data){
+                preloadEffect(info, [this, infoPtr, url, threadId, pcmData, isSucceed, isReturnFromCache, isPreloadFinished](bool succeed, PcmData data){
+                    // The waiting thread reads these, and must not start to wait between a change and its notification.
+                    std::lock_guard<std::mutex> lk(_preloadWaitMutex);
                     // If the callback is in the same thread as caller's, it means that we found it
                     // in the cache
                     *isReturnFromCache = std::this_thread::get_id() == threadId;
@@ -164,16 +166,19 @@ IAudioPlayer *AudioPlayerProvider::getAudioPlayer(const std::string &audioFilePa
                     ALOGV("FileInfo (%p), Set isSucceed flag: %d, path: %s", infoPtr, succeed, url.c_str());
                 }, true);
 
+                std::unique_lock<std::mutex> lk(_preloadWaitMutex);
                 if (!*isReturnFromCache && !*isPreloadFinished)
                 {
-                    std::unique_lock<std::mutex> lk(_preloadWaitMutex);
                     // Wait for 2 seconds for the decoding in sub thread finishes.
                     ALOGV("FileInfo (%p), Waiting preload (%s) to finish ...", &info, audioFilePath.c_str());
-                    _preloadWaitCond.wait_for(lk, std::chrono::seconds(2));
+                    _preloadWaitCond.wait_for(lk, std::chrono::seconds(2), [isPreloadFinished] { return *isPreloadFinished; });
                     ALOGV("FileInfo (%p), Waitup preload (%s) ...", &info, audioFilePath.c_str());
                 }
 
-                if (*isSucceed)
+                const bool isDecoded = *isSucceed;
+                lk.unlock();
+
+                if (isDecoded)
                 {
                     if (pcmData->isValid())
                     {

@@ -21,22 +21,28 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
  ****************************************************************************/
- 
+
 #pragma once
 
 #include "Macros.h"
 #include "base/CCRef.h"
 #include "platform/CCPlatformMacros.h"
 #include "Types.h"
-#include "ShaderCache.h"
+#include "DeviceResource.h"
+#include "Handle.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
 
 CC_BACKEND_BEGIN
 
-class ShaderModule;
+class FramePacket;
+class VertexLayout;
+
+struct ProgramReflection;
+struct ProgramSource;
 
 /**
  * @addtogroup _backend
@@ -45,9 +51,9 @@ class ShaderModule;
 
 
 /**
- * A program.
+ * A program. Creating one does not wait for the compiler; the first question about its uniforms or attributes does.
  */
-class Program : public Ref
+class CC_DLL Program : public Ref, private DeviceResource
 {
 public:
     /**
@@ -55,52 +61,52 @@ public:
      * @param type Specifies the built-in program type.
      */
     static Program* getBuiltinProgram(ProgramType type);
-    
+
     /**
      * Get uniform location by name.
      * @param uniform Specifies the uniform name.
      * @return The uniform location.
      */
-    virtual UniformLocation getUniformLocation(const std::string& uniform) const = 0;
+    UniformLocation getUniformLocation(const std::string& uniform) const;
 
     /**
      * Get uniform location by engine built-in uniform enum name.
      * @param name Specifies the engine built-in uniform enum name.
      * @return The uniform location.
      */
-    virtual UniformLocation getUniformLocation(backend::Uniform name) const = 0;
+    UniformLocation getUniformLocation(backend::Uniform name) const;
 
     /**
      * Get attribute location by attribute name.
      * @param name Specifies the attribute name.
      * @return The attribute location.
      */
-    virtual int getAttributeLocation(const std::string& name) const =  0;
+    int getAttributeLocation(const std::string& name) const;
 
     /**
      * Get attribute location by engine built-in attribute enum name.
      * @param name Specifies the engine built-in attribute enum name.
      * @return The attribute location.
      */
-    virtual int getAttributeLocation(backend::Attribute name) const =  0;
-    
+    int getAttributeLocation(backend::Attribute name) const;
+
     /**
      * Get maximum vertex location.
      * @return Maximum vertex locaiton.
      */
-    virtual int getMaxVertexLocation() const = 0;
+    int getMaxVertexLocation() const;
 
     /**
      * Get maximum fragment location.
      * @return Maximum fragment location.
      */
-    virtual int getMaxFragmentLocation() const = 0;
+    int getMaxFragmentLocation() const;
 
     /**
      * Get active vertex attributes.
      * @return Active vertex attributes. key is active attribute name, Value is corresponding attribute info.
      */
-    virtual const std::unordered_map<std::string, AttributeBindInfo> getActiveAttributes() const = 0;
+    const std::unordered_map<std::string, AttributeBindInfo>& getActiveAttributes() const;
 
     /**
      * Get vertex shader.
@@ -113,7 +119,7 @@ public:
      * @ Fragment shader.
      */
     const std::string& getFragmentShader() const { return _fragmentShader; }
-    
+
     /**
      * Get engine built-in program type.
      * @return The built-in program type.
@@ -125,7 +131,7 @@ public:
      * @param stage Specifies the shader stage. The symbolic constant can be either VERTEX or FRAGMENT.
      * @return The uniform buffer size in bytes.
      */
-    virtual std::size_t getUniformBufferSize(ShaderStage stage) const =0;
+    std::size_t getUniformBufferSize(ShaderStage stage) const;
 
     /**
      * Get a uniformInfo in given location from the specific shader stage.
@@ -133,58 +139,84 @@ public:
      * @param location Specifies the uniform locaion.
      * @return The uniformInfo.
      */
-    virtual const UniformInfo& getActiveUniformInfo(ShaderStage stage, int location) const = 0;
+    const UniformInfo& getActiveUniformInfo(ShaderStage stage, int location) const;
 
     /**
      * Get all uniformInfos.
      * @return The uniformInfos.
      */
-    virtual const std::unordered_map<std::string, UniformInfo>& getAllActiveUniformInfo(ShaderStage stage) const = 0;
-    
-protected:
+    const std::unordered_map<std::string, UniformInfo>& getAllActiveUniformInfo(ShaderStage stage) const;
+
     /**
-     * Set engin built-in program type.
-     * @param type Specifies the program type.
+     * True when vertex and fragment stage have their own uniform buffers and texture bindings, as on Metal.
+     * Otherwise all uniforms belong to the vertex stage, as on OpenGL.
      */
-    void setProgramType(ProgramType type);
-    
+    bool hasSeparateStages() const;
+
+    /// False when compiling or linking failed; the reason has been logged. Draws with such a program are skipped.
+    bool isValid() const;
+
+    /// Names the program in recorded commands.
+    ProgramHandle getHandle() const { return _handle; }
+
+    /**
+     * Copies the uniform values of a draw into the packet being recorded. Most draws with a program pass the same
+     * values as the draw before, such as the projection matrix, and then share its copy.
+     * @param contentId Stands for all of the values if it is not 0, see ProgramState::setSharedUniform().
+     * @return nullptr when memory is exhausted.
+     */
+    const void* shareUniforms(FramePacket& packet, const void* values, std::size_t size, uint32_t contentId);
+
+    /// The layout all sprites that use the program share, nullptr until the first one has filled it. See ProgramState::shareVertexLayout().
+    std::shared_ptr<VertexLayout>& spriteLayout() { return _spriteLayout; }
+
+private:
+    friend class Device;
+    friend class ProgramCache;
     /**
      * @param vs Specifes the vertex shader source.
      * @param fs Specifes the fragment shader source.
      */
     Program(const std::string& vs, const std::string& fs);
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    /**
-     * In case of EGL context lost, the engine will reload shaders. Thus location of uniform may changed.
-     * The engine will maintain the relationship between the original uniform location and the current active uniform location.
-     * @param location Specifies original location.
-     * @return Current active uniform location.
-     * @see `int getOriginalLocation(int location) const`
-     */
-    virtual int getMappedLocation(int location) const = 0;
+    virtual ~Program();
 
     /**
-     * In case of EGL context lost, the engine will reload shaders. Thus location of uniform may changed.
-     * The engine will maintain the relationship between the original uniform location and the current active uniform location.
-     * @param location Specifies the current active uniform location.
-     * @return The original uniform location.
-     * @see `int getMappedLocation(int location) const`
+     * Set engin built-in program type.
+     * @param type Specifies the program type.
      */
-    virtual int getOriginalLocation(int location) const = 0;
+    void setProgramType(ProgramType type);
+    void recordCreate();
+    void restoreAfterContextLoss() override;
+    std::string describe() const override;
+    /// Waits for the reflection data if it has not arrived yet.
+    void resolve() const
+    {
+        if (!_resolved)
+            waitForReflection();
+    }
+    void waitForReflection() const;
 
-    /**
-     * Get all uniform locations.
-     * @return All uniform locations.
-     */
-    virtual const std::unordered_map<std::string, int> getAllUniformsLocation() const = 0;
-    friend class ProgramState;
-#endif
-    friend class ProgramCache;
-    
     std::string _vertexShader; ///< Vertex shader.
     std::string _fragmentShader; ///< Fragment shader.
     ProgramType _programType = ProgramType::CUSTOM_PROGRAM; ///< built-in program type, initial value is CUSTOM_PROGRAM.
+
+    ProgramHandle _handle;
+    std::shared_ptr<const ProgramSource> _source;
+    std::shared_ptr<ProgramReflection> _reflection;
+    uint64_t _createdInPacket = 0;
+    const void* _sharedUniforms = nullptr; ///< What the last draw passed, in the packet with serial _sharedPacket.
+    uint64_t _sharedPacket = 0;
+    uint32_t _sharedContentId = 0;
+    std::shared_ptr<VertexLayout> _spriteLayout;
+
+    mutable bool _resolved = false;
+    mutable bool _valid = false;
+    mutable std::unordered_map<std::string, UniformInfo> _uniformInfos[2]; ///< Indexed by stage.
+    mutable std::unordered_map<int, UniformInfo> _uniformsByLocation[2];
+    mutable std::unordered_map<std::string, AttributeBindInfo> _attributes;
+    mutable UniformLocation _builtinUniformLocation[UNIFORM_MAX];
+    mutable int _builtinAttributeLocation[ATTRIBUTE_MAX];
+    mutable int _maxLocation[2] = {-1, -1};
 };
 
 //end of _backend group

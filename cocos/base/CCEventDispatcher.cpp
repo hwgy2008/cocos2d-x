@@ -67,29 +67,21 @@ private:
 
 NS_CC_BEGIN
 
-static EventListener::ListenerID __getListenerID(Event* event)
+static const EventListener::ListenerID& __getListenerID(Event* event)
 {
-    EventListener::ListenerID ret;
+    static const EventListener::ListenerID UNKNOWN;
     switch (event->getType())
     {
         case Event::Type::ACCELERATION:
-            ret = EventListenerAcceleration::LISTENER_ID;
-            break;
+            return EventListenerAcceleration::LISTENER_ID;
         case Event::Type::CUSTOM:
-            {
-                auto customEvent = static_cast<EventCustom*>(event);
-                ret = customEvent->getEventName();
-            }
-            break;
+            return static_cast<EventCustom*>(event)->getEventName();
         case Event::Type::KEYBOARD:
-            ret = EventListenerKeyboard::LISTENER_ID;
-            break;
+            return EventListenerKeyboard::LISTENER_ID;
         case Event::Type::MOUSE:
-            ret = EventListenerMouse::LISTENER_ID;
-            break;
+            return EventListenerMouse::LISTENER_ID;
         case Event::Type::FOCUS:
-            ret = EventListenerFocus::LISTENER_ID;
-            break;
+            return EventListenerFocus::LISTENER_ID;
         case Event::Type::TOUCH:
             // Touch listener is very special, it contains two kinds of listeners, EventListenerTouchOneByOne and EventListenerTouchAllAtOnce.
             // return UNKNOWN instead.
@@ -97,15 +89,14 @@ static EventListener::ListenerID __getListenerID(Event* event)
             break;
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID || CC_TARGET_PLATFORM == CC_PLATFORM_IOS || CC_TARGET_PLATFORM == CC_PLATFORM_MAC || CC_TARGET_PLATFORM == CC_PLATFORM_LINUX || CC_TARGET_PLATFORM == CC_PLATFORM_WIN32)
         case Event::Type::GAME_CONTROLLER:
-            ret = EventListenerController::LISTENER_ID;
-            break;
+            return EventListenerController::LISTENER_ID;
 #endif
         default:
             CCASSERT(false, "Invalid type!");
             break;
     }
     
-    return ret;
+    return UNKNOWN;
 }
 
 EventDispatcher::EventListenerVector::EventListenerVector() :
@@ -212,6 +203,9 @@ EventDispatcher::EventDispatcher()
     _internalCustomListenerIDs.insert(EVENT_COME_TO_FOREGROUND);
     _internalCustomListenerIDs.insert(EVENT_COME_TO_BACKGROUND);
     _internalCustomListenerIDs.insert(EVENT_RENDERER_RECREATED);
+    // Labels build their text again when their font texture is replaced, which follows from the events above.
+    _internalCustomListenerIDs.insert(EVENT_FONT_ATLAS_PURGED);
+    _internalCustomListenerIDs.insert(EVENT_FONT_ATLAS_RESET);
 }
 
 EventDispatcher::~EventDispatcher()
@@ -606,6 +600,16 @@ void EventDispatcher::removeEventListener(EventListener* listener)
     if (listener == nullptr)
         return;
     
+    // It was added while an event is dispatched and is not in the lists yet.
+    auto addedIter = std::find(_toAddedListeners.begin(), _toAddedListeners.end(), listener);
+    if (addedIter != _toAddedListeners.end())
+    {
+        listener->setRegistered(false);
+        _toAddedListeners.erase(addedIter);
+        releaseListener(listener);
+        return;
+    }
+
     // just return if listener is in _toRemovedListeners to avoid remove listeners more than once
     if (std::find(_toRemovedListeners.begin(), _toRemovedListeners.end(), listener) != _toRemovedListeners.end())
         return;
@@ -632,11 +636,12 @@ void EventDispatcher::removeEventListener(EventListener* listener)
                 if (_inDispatch == 0)
                 {
                     iter = listeners->erase(iter);
-                    releaseListener(l);
+                    CC_SAFE_RELEASE(l); // The reference of the list is released at the end.
                 }
                 else
                 {
                     _toRemovedListeners.push_back(l);
+                    _hasUnregisteredListeners = true;
                 }
                 
                 isFound = true;
@@ -645,7 +650,8 @@ void EventDispatcher::removeEventListener(EventListener* listener)
         }
     };
     
-    for (auto iter = _listenerMap.begin(); iter != _listenerMap.end();)
+    auto iter = _listenerMap.find(listener->getListenerID());
+    if (iter != _listenerMap.end())
     {
         auto listeners = iter->second;
         auto fixedPriorityListeners = listeners->getFixedPriorityListeners();
@@ -678,38 +684,21 @@ void EventDispatcher::removeEventListener(EventListener* listener)
                  "Listener should be in no lists after this is done if we're not currently in dispatch mode.");
 #endif
 
-        if (iter->second->empty())
+        if (_inDispatch == 0 && listeners->empty())
         {
             _priorityDirtyFlagMap.erase(listener->getListenerID());
-            auto list = iter->second;
-            iter = _listenerMap.erase(iter);
-            CC_SAFE_DELETE(list);
+            _listenerMap.erase(iter);
+            CC_SAFE_DELETE(listeners);
         }
-        else
-        {
-            ++iter;
-        }
-        
-        if (isFound)
-            break;
     }
 
     if (isFound)
     {
-        releaseListener(listener);
-    }
-    else
-    {
-        for(auto iter = _toAddedListeners.begin(); iter != _toAddedListeners.end(); ++iter)
-        {
-            if (*iter == listener)
-            {
-                listener->setRegistered(false);
-                releaseListener(listener);
-                _toAddedListeners.erase(iter);
-                break;
-            }
-        }
+        // While an event is dispatched it stays in the list, which releases it in updateListeners().
+        if (_inDispatch == 0)
+            releaseListener(listener);
+        else
+            listener->release();
     }
 }
 
@@ -901,7 +890,13 @@ void EventDispatcher::dispatchTouchEventToListeners(EventListenerVector* listene
 void EventDispatcher::dispatchEvent(Event* event)
 {
     if (!_isEnabled)
-        return;
+    {
+        // A transition keeps input from the scenes this way. What the engine and the system tell must arrive all the same.
+        if (event->getType() == Event::Type::TOUCH)
+            forgetTouches(static_cast<EventTouch*>(event));
+        if (event->getType() != Event::Type::CUSTOM || _internalCustomListenerIDs.find(__getListenerID(event)) == _internalCustomListenerIDs.end())
+            return;
+    }
     
     updateDirtyFlagForSceneGraph();
     
@@ -911,12 +906,12 @@ void EventDispatcher::dispatchEvent(Event* event)
     if (event->getType() == Event::Type::TOUCH)
     {
         dispatchTouchEvent(static_cast<EventTouch*>(event));
+        // A listener that was paused, or was not asked because another one took the event, still has it.
+        forgetTouches(static_cast<EventTouch*>(event));
         return;
     }
     
-    auto listenerID = __getListenerID(event);
-    
-    sortEventListeners(listenerID);
+    const auto& listenerID = __getListenerID(event);
     
     auto pfnDispatchEventToListeners = &EventDispatcher::dispatchEventToListeners;
     if (event->getType() == Event::Type::MOUSE) {
@@ -925,6 +920,10 @@ void EventDispatcher::dispatchEvent(Event* event)
     auto iter = _listenerMap.find(listenerID);
     if (iter != _listenerMap.end())
     {
+        sortEventListeners(listenerID);
+        // The scenes of a transition are not among its children, so what was sorted now is not in its final order.
+        if (!_isEnabled)
+            setDirty(listenerID, DirtyFlag::SCENE_GRAPH_PRIORITY);
         auto listeners = iter->second;
         
         auto onEvent = [&event](EventListener* listener) -> bool{
@@ -936,7 +935,7 @@ void EventDispatcher::dispatchEvent(Event* event)
         (this->*pfnDispatchEventToListeners)(listeners, onEvent);
     }
     
-    updateListeners(event);
+    updateListeners();
 }
 
 void EventDispatcher::dispatchCustomEvent(const std::string &eventName, void *optionalUserData)
@@ -949,6 +948,20 @@ void EventDispatcher::dispatchCustomEvent(const std::string &eventName, void *op
 bool EventDispatcher::hasEventListener(const EventListener::ListenerID& listenerID) const
 {
     return getListeners(listenerID) != nullptr;
+}
+
+void EventDispatcher::forgetTouches(EventTouch* event)
+{
+    if (event->getEventCode() != EventTouch::EventCode::ENDED && event->getEventCode() != EventTouch::EventCode::CANCELLED)
+        return;
+    auto listeners = getListeners(EventListenerTouchOneByOne::LISTENER_ID);
+    if (listeners == nullptr)
+        return;
+    for (auto listenerVector : {listeners->getSceneGraphPriorityListeners(), listeners->getFixedPriorityListeners()})
+        if (listenerVector != nullptr)
+            for (auto l : *listenerVector)
+                for (auto touch : event->getTouches())
+                    static_cast<EventListenerTouchOneByOne*>(l)->_claimedTouches.eraseObject(touch);
 }
 
 void EventDispatcher::dispatchTouchEvent(EventTouch* event)
@@ -990,7 +1003,6 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
                 event->setCurrentTarget(listener->_node);
                 
                 bool isClaimed = false;
-                std::vector<Touch*>::iterator removedIter;
                 
                 EventTouch::EventCode eventCode = event->getEventCode();
                 
@@ -1001,12 +1013,11 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
                         isClaimed = listener->onTouchBegan(touches, event);
                         if (isClaimed && listener->_isRegistered)
                         {
-                            listener->_claimedTouches.push_back(touches);
+                            listener->_claimedTouches.pushBack(touches);
                         }
                     }
                 }
-                else if (listener->_claimedTouches.size() > 0
-                         && ((removedIter = std::find(listener->_claimedTouches.begin(), listener->_claimedTouches.end(), touches)) != listener->_claimedTouches.end()))
+                else if (listener->_claimedTouches.contains(touches))
                 {
                     isClaimed = true;
                     
@@ -1025,7 +1036,7 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
                             }
                             if (listener->_isRegistered)
                             {
-                                listener->_claimedTouches.erase(removedIter);
+                                listener->_claimedTouches.eraseObject(touches);
                             }
                             break;
                         case EventTouch::EventCode::CANCELLED:
@@ -1035,7 +1046,7 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
                             }
                             if (listener->_isRegistered)
                             {
-                                listener->_claimedTouches.erase(removedIter);
+                                listener->_claimedTouches.eraseObject(touches);
                             }
                             break;
                         default:
@@ -1047,7 +1058,7 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
                 // If the event was stopped, return directly.
                 if (event->isStopped())
                 {
-                    updateListeners(event);
+                    updateListeners();
                     return true;
                 }
                 
@@ -1127,7 +1138,7 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
             // If the event was stopped, return directly.
             if (event->isStopped())
             {
-                updateListeners(event);
+                updateListeners();
                 return true;
             }
             
@@ -1141,119 +1152,72 @@ void EventDispatcher::dispatchTouchEvent(EventTouch* event)
         }
     }
     
-    updateListeners(event);
+    updateListeners();
 }
 
-void EventDispatcher::updateListeners(Event* event)
+void EventDispatcher::updateListeners()
 {
     CCASSERT(_inDispatch > 0, "If program goes here, there should be event in dispatch.");
 
-    if (_inDispatch > 1)
+    // Several events are dispatched every frame, and listeners hardly ever come or go while they are.
+    if (_inDispatch > 1 || (!_hasUnregisteredListeners && _toAddedListeners.empty()))
         return;
 
-    auto onUpdateListeners = [this](const EventListener::ListenerID& listenerID)
+    // Releasing a listener can destroy what it captured, and that can add or remove other listeners. So the lists are
+    // brought in order first, and what happens then is left to the next event.
+    std::vector<EventListener*> releasedListeners;
+    if (_hasUnregisteredListeners)
     {
-        auto listenersIter = _listenerMap.find(listenerID);
-        if (listenersIter == _listenerMap.end())
-            return;
+        _hasUnregisteredListeners = false;
+        const auto removedListeners = std::move(_toRemovedListeners);
+        _toRemovedListeners.clear();
 
-        auto listeners = listenersIter->second;
-        
-        auto fixedPriorityListeners = listeners->getFixedPriorityListeners();
-        auto sceneGraphPriorityListeners = listeners->getSceneGraphPriorityListeners();
-        
-        if (sceneGraphPriorityListeners)
+        // One that was added again after it was removed is registered, but its old place is given up all the same.
+        const auto isRemoved = [&removedListeners](EventListener* l) {
+            return !l->isRegistered() || std::find(removedListeners.begin(), removedListeners.end(), l) != removedListeners.end();
+        };
+        const auto removeFrom = [&](std::vector<EventListener*>* listeners, const EventListener::ListenerID& listenerID, DirtyFlag flag) {
+            if (listeners == nullptr)
+                return;
+            auto end = std::stable_partition(listeners->begin(), listeners->end(), [&](EventListener* l) { return !isRemoved(l); });
+            if (end == listeners->end())
+                return;
+            releasedListeners.insert(releasedListeners.end(), end, listeners->end());
+            listeners->erase(end, listeners->end());
+            // They may have been sorted while the removed ones were among them.
+            setDirty(listenerID, flag);
+        };
+
+        for (auto iter = _listenerMap.begin(); iter != _listenerMap.end();)
         {
-            for (auto iter = sceneGraphPriorityListeners->begin(); iter != sceneGraphPriorityListeners->end();)
+            auto listeners = iter->second;
+            removeFrom(listeners->getSceneGraphPriorityListeners(), iter->first, DirtyFlag::SCENE_GRAPH_PRIORITY);
+            removeFrom(listeners->getFixedPriorityListeners(), iter->first, DirtyFlag::FIXED_PRIORITY);
+            if (listeners->getSceneGraphPriorityListeners() && listeners->getSceneGraphPriorityListeners()->empty())
+                listeners->clearSceneGraphListeners();
+            if (listeners->getFixedPriorityListeners() && listeners->getFixedPriorityListeners()->empty())
+                listeners->clearFixedListeners();
+
+            if (listeners->empty())
             {
-                auto l = *iter;
-                if (!l->isRegistered())
-                {
-                    iter = sceneGraphPriorityListeners->erase(iter);
-                    // if item in toRemove list, remove it from the list
-                    auto matchIter = std::find(_toRemovedListeners.begin(), _toRemovedListeners.end(), l);
-                    if (matchIter != _toRemovedListeners.end())
-                        _toRemovedListeners.erase(matchIter);
-                    releaseListener(l);
-                }
-                else
-                {
-                    ++iter;
-                }
+                _priorityDirtyFlagMap.erase(iter->first);
+                delete listeners;
+                iter = _listenerMap.erase(iter);
+            }
+            else
+            {
+                ++iter;
             }
         }
-        
-        if (fixedPriorityListeners)
-        {
-            for (auto iter = fixedPriorityListeners->begin(); iter != fixedPriorityListeners->end();)
-            {
-                auto l = *iter;
-                if (!l->isRegistered())
-                {
-                    iter = fixedPriorityListeners->erase(iter);
-                    // if item in toRemove list, remove it from the list
-                    auto matchIter = std::find(_toRemovedListeners.begin(), _toRemovedListeners.end(), l);
-                    if (matchIter != _toRemovedListeners.end())
-                        _toRemovedListeners.erase(matchIter);
-                    releaseListener(l);
-                }
-                else
-                {
-                    ++iter;
-                }
-            }
-        }
-        
-        if (sceneGraphPriorityListeners && sceneGraphPriorityListeners->empty())
-        {
-            listeners->clearSceneGraphListeners();
-        }
-
-        if (fixedPriorityListeners && fixedPriorityListeners->empty())
-        {
-            listeners->clearFixedListeners();
-        }
-    };
-
-    if (event->getType() == Event::Type::TOUCH)
-    {
-        onUpdateListeners(EventListenerTouchOneByOne::LISTENER_ID);
-        onUpdateListeners(EventListenerTouchAllAtOnce::LISTENER_ID);
-    }
-    else
-    {
-        onUpdateListeners(__getListenerID(event));
-    }
-    
-    CCASSERT(_inDispatch == 1, "_inDispatch should be 1 here.");
-    
-    for (auto iter = _listenerMap.begin(); iter != _listenerMap.end();)
-    {
-        if (iter->second->empty())
-        {
-            _priorityDirtyFlagMap.erase(iter->first);
-            delete iter->second;
-            iter = _listenerMap.erase(iter);
-        }
-        else
-        {
-            ++iter;
-        }
-    }
-    
-    if (!_toAddedListeners.empty())
-    {
-        for (auto& listener : _toAddedListeners)
-        {
-            forceAddEventListener(listener);
-        }
-        _toAddedListeners.clear();
     }
 
-    if (!_toRemovedListeners.empty())
-    {
-        cleanToRemovedListeners();
-    }
+    const auto addedListeners = std::move(_toAddedListeners);
+    _toAddedListeners.clear();
+    for (auto listener : addedListeners)
+        forceAddEventListener(listener);
+
+    for (auto listener : releasedListeners)
+        releaseListener(listener);
 }
 
 void EventDispatcher::updateDirtyFlagForSceneGraph()
@@ -1392,46 +1356,37 @@ EventDispatcher::EventListenerVector* EventDispatcher::getListeners(const EventL
 
 void EventDispatcher::removeEventListenersForListenerID(const EventListener::ListenerID& listenerID)
 {
+    // Releasing a listener can destroy what it captured, and that can remove other listeners. So the lists come first.
+    std::vector<EventListener*> removedListeners;
+
     auto listenerItemIter = _listenerMap.find(listenerID);
     if (listenerItemIter != _listenerMap.end())
     {
         auto listeners = listenerItemIter->second;
-        auto fixedPriorityListeners = listeners->getFixedPriorityListeners();
-        auto sceneGraphPriorityListeners = listeners->getSceneGraphPriorityListeners();
-        
-        auto removeAllListenersInVector = [&](std::vector<EventListener*>* listenerVector){
+        for (auto listenerVector : {listeners->getSceneGraphPriorityListeners(), listeners->getFixedPriorityListeners()})
+        {
             if (listenerVector == nullptr)
-                return;
-            
-            for (auto iter = listenerVector->begin(); iter != listenerVector->end();)
+                continue;
+
+            for (auto l : *listenerVector)
             {
-                auto l = *iter;
                 l->setRegistered(false);
                 if (l->getAssociatedNode() != nullptr)
                 {
                     dissociateNodeAndEventListener(l->getAssociatedNode(), l);
                     l->setAssociatedNode(nullptr);  // nullptr out the node pointer so we don't have any dangling pointers to destroyed nodes.
                 }
-                
-                if (_inDispatch == 0)
-                {
-                    iter = listenerVector->erase(iter);
-                    releaseListener(l);
-                }
-                else
-                {
-                    ++iter;
-                }
             }
-        };
-        
-        removeAllListenersInVector(sceneGraphPriorityListeners);
-        removeAllListenersInVector(fixedPriorityListeners);
-        
+            if (_inDispatch == 0)
+                removedListeners.insert(removedListeners.end(), listenerVector->begin(), listenerVector->end());
+            else
+                _hasUnregisteredListeners = true;
+        }
+
         // Remove the dirty flag according the 'listenerID'.
         // No need to check whether the dispatcher is dispatching event.
         _priorityDirtyFlagMap.erase(listenerID);
-        
+
         if (!_inDispatch)
         {
             listeners->clear();
@@ -1439,13 +1394,13 @@ void EventDispatcher::removeEventListenersForListenerID(const EventListener::Lis
             _listenerMap.erase(listenerItemIter);
         }
     }
-    
+
     for (auto iter = _toAddedListeners.begin(); iter != _toAddedListeners.end();)
     {
         if ((*iter)->getListenerID() == listenerID)
         {
             (*iter)->setRegistered(false);
-            releaseListener(*iter);
+            removedListeners.push_back(*iter);
             iter = _toAddedListeners.erase(iter);
         }
         else
@@ -1453,6 +1408,9 @@ void EventDispatcher::removeEventListenersForListenerID(const EventListener::Lis
             ++iter;
         }
     }
+
+    for (auto l : removedListeners)
+        releaseListener(l);
 }
 
 void EventDispatcher::removeEventListenersForType(EventListener::Type listenerType)
@@ -1555,63 +1513,6 @@ void EventDispatcher::setDirty(const EventListener::ListenerID& listenerID, Dirt
         int ret = (int)flag | (int)iter->second;
         iter->second = (DirtyFlag) ret;
     }
-}
-
-void EventDispatcher::cleanToRemovedListeners()
-{
-    for (auto& l : _toRemovedListeners)
-    {
-        auto listenersIter = _listenerMap.find(l->getListenerID());
-        if (listenersIter == _listenerMap.end())
-        {
-            releaseListener(l);
-            continue;
-        }
-
-        bool find = false;
-        auto listeners = listenersIter->second;
-        auto fixedPriorityListeners = listeners->getFixedPriorityListeners();
-        auto sceneGraphPriorityListeners = listeners->getSceneGraphPriorityListeners();
-
-        if (sceneGraphPriorityListeners)
-        {
-            auto machedIter = std::find(sceneGraphPriorityListeners->begin(), sceneGraphPriorityListeners->end(), l);
-            if (machedIter != sceneGraphPriorityListeners->end())
-            {
-                find = true;
-                releaseListener(l);
-                sceneGraphPriorityListeners->erase(machedIter);
-            }
-        }
-
-        if (fixedPriorityListeners)
-        {
-            auto machedIter = std::find(fixedPriorityListeners->begin(), fixedPriorityListeners->end(), l);
-            if (machedIter != fixedPriorityListeners->end())
-            {
-                find = true;
-                releaseListener(l);
-                fixedPriorityListeners->erase(machedIter);
-            }
-        }
-
-        if (find)
-        {
-            if (sceneGraphPriorityListeners && sceneGraphPriorityListeners->empty())
-            {
-                listeners->clearSceneGraphListeners();
-            }
-
-            if (fixedPriorityListeners && fixedPriorityListeners->empty())
-            {
-                listeners->clearFixedListeners();
-            }
-        }
-        else
-            CC_SAFE_RELEASE(l);
-    }
-
-    _toRemovedListeners.clear();
 }
 
 void EventDispatcher::releaseListener(EventListener* listener)

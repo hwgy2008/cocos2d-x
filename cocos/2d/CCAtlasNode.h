@@ -50,6 +50,9 @@ class TextureAtlas;
 class CC_DLL AtlasNode : public Node, public TextureProtocol
 {    
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
 	/** creates a AtlasNode  with an Atlas file the width and height of each item and the quantity of items to render.
      *
      * @param filename The path of Atlas file.

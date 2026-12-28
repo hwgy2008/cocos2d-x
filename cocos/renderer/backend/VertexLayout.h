@@ -28,8 +28,11 @@
 #include "Types.h"
 #include "base/CCRef.h"
 
+#include "platform/CCPlatformMacros.h"
+
 #include <string>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include <unordered_map>
 
@@ -39,10 +42,12 @@ CC_BACKEND_BEGIN
  * @{
  */
 
+struct VertexLayoutData;
+
 /**
  * Store vertex attribute layout.
  */
-class VertexLayout
+class CC_DLL VertexLayout
 {
 public:
     struct Attribute
@@ -64,6 +69,8 @@ public:
     };
 
     VertexLayout() = default;
+    VertexLayout(const VertexLayout& other);
+    VertexLayout& operator=(const VertexLayout& other);
     
     /**
      * Set attribute values to name.
@@ -98,15 +105,22 @@ public:
      * Get attribute informations
      * @return Atrribute informations.
      */
-    inline const std::unordered_map<std::string, Attribute>& getAttributes() const { return _attributes; }
+    const std::unordered_map<std::string, Attribute>& getAttributes() const;
 
     /**
      * Check if vertex layout has been set.
      */
     inline bool isValid() const { return _stride != 0; }
     
+    /// The immutable form recorded commands refer to. Layouts with equal content share one instance.
+    const VertexLayoutData* getShared() const;
+
 private:
-    std::unordered_map<std::string, Attribute> _attributes;
+    mutable const VertexLayoutData* _shared = nullptr; ///< Looked up again after every change.
+    mutable uint32_t _sharedEpoch = 0;
+    // Every node owns a layout, so it stays small. The map exists only where getAttributes() was called.
+    std::vector<Attribute> _attributes;
+    mutable std::unique_ptr<std::unordered_map<std::string, Attribute>> _attributesByName;
     std::size_t _stride = 0;
     VertexStepMode _stepMode = VertexStepMode::VERTEX;
 };

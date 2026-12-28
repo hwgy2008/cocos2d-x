@@ -271,7 +271,10 @@ protected:
      *  1) Removes all listener items that have been marked as 'removed' when dispatching event.
      *  2) Adds all listener items that have been marked as 'added' when dispatching event.
      */
-    void updateListeners(Event* event);
+    void updateListeners();
+
+    /** No listener claims the touches of the event any longer once they have ended, whoever was told so */
+    void forgetTouches(EventTouch* event);
 
     /** Touch event needs to be processed different with other events since it needs support ALL_AT_ONCE and ONE_BY_NONE mode. */
     void dispatchTouchEvent(EventTouch* event);
@@ -312,9 +315,6 @@ protected:
     /** Walks though scene graph to get the draw order for each node, it's called before sorting event listener with scene graph priority */
     void visitTarget(Node* node, bool isRootNode);
 
-    /** Remove all listeners in _toRemoveListeners list and cleanup */
-    void cleanToRemovedListeners();
-
     /** Listeners map */
     std::unordered_map<EventListener::ListenerID, EventListenerVector*> _listenerMap;
     
@@ -335,6 +335,9 @@ protected:
 
     /** The listeners to be removed after dispatching event */
     std::vector<EventListener*> _toRemovedListeners;
+
+    /** Whether the listener map has listeners that were removed while an event was dispatched */
+    bool _hasUnregisteredListeners = false;
 
     /** The nodes were associated with scene graph based priority listeners */
     std::set<Node*> _dirtyNodes;

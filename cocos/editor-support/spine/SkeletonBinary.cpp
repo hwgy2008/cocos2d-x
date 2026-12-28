@@ -119,6 +119,7 @@ SkeletonData *SkeletonBinary::readSkeletonData(const unsigned char *binary, cons
 	input->cursor = binary;
 	input->end = binary + length;
 
+	_error = "";
 	_linkedMeshes.clear();
 
 	skeletonData = new(__FILE__, __LINE__) SkeletonData();
@@ -177,10 +178,10 @@ SkeletonData *SkeletonBinary::readSkeletonData(const unsigned char *binary, cons
 		SlotData *slotData = new(__FILE__, __LINE__) SlotData(i, String(slotName, true), *boneData);
 
 		readColor(input, slotData->getColor());
+		unsigned char a = readByte(input);
 		unsigned char r = readByte(input);
 		unsigned char g = readByte(input);
 		unsigned char b = readByte(input);
-		unsigned char a = readByte(input);
 		if (!(r == 0xff && g == 0xff && b == 0xff && a == 0xff)) {
 			slotData->getDarkColor().set(r / 255.0f, g / 255.0f, b / 255.0f, 1);
 			slotData->setHasDarkColor(true);
@@ -272,11 +273,24 @@ SkeletonData *SkeletonBinary::readSkeletonData(const unsigned char *binary, cons
 	if (defaultSkin) {
 		skeletonData->_defaultSkin = defaultSkin;
 		skeletonData->_skins.add(defaultSkin);
+	} else if (!_error.isEmpty()) {
+		ContainerUtil::cleanUpVectorOfPointers(_linkedMeshes);
+		delete input;
+		delete skeletonData;
+		return NULL;
 	}
 
 	/* Skins. */
-	for (size_t i = 0, n = (size_t)readVarint(input, true); i < n; ++i)
-		skeletonData->_skins.add(readSkin(input, false, skeletonData, nonessential));
+	for (size_t i = 0, n = (size_t)readVarint(input, true); i < n; ++i) {
+		Skin *skin = readSkin(input, false, skeletonData, nonessential);
+		if (skin == NULL) {
+			ContainerUtil::cleanUpVectorOfPointers(_linkedMeshes);
+			delete input;
+			delete skeletonData;
+			return NULL;
+		}
+		skeletonData->_skins.add(skin);
+	}
 
 	/* Linked meshes. */
 	for (int i = 0, n = _linkedMeshes.size(); i < n; ++i) {
@@ -464,7 +478,11 @@ Skin *SkeletonBinary::readSkin(DataInput *input, bool defaultSkin, SkeletonData 
 		for (int ii = 0, nn = readVarint(input, true); ii < nn; ++ii) {
 			String name(readStringRef(input, skeletonData));
 			Attachment *attachment = readAttachment(input, skin, slotIndex, name, skeletonData, nonessential);
-			if (attachment) skin->setAttachment(slotIndex, String(name), attachment);
+			if (attachment == NULL) {
+				delete skin;
+				return NULL;
+			}
+			skin->setAttachment(slotIndex, String(name), attachment);
 		}
 	}
 	return skin;
@@ -482,6 +500,10 @@ Attachment *SkeletonBinary::readAttachment(DataInput *input, Skin *skin, int slo
 		String path(readStringRef(input, skeletonData));
 		if (path.isEmpty()) path = name;
 		RegionAttachment *region = _attachmentLoader->newRegionAttachment(*skin, String(name), String(path));
+		if (region == NULL) {
+			setError("Error reading attachment: ", name.buffer());
+			return NULL;
+		}
 		region->_path = path;
 		region->_rotation = readFloat(input);
 		region->_x = readFloat(input) * _scale;
@@ -513,6 +535,10 @@ Attachment *SkeletonBinary::readAttachment(DataInput *input, Skin *skin, int slo
 		if (path.isEmpty()) path = name;
 
 		mesh = _attachmentLoader->newMeshAttachment(*skin, String(name), String(path));
+		if (mesh == NULL) {
+			setError("Error reading attachment: ", name.buffer());
+			return NULL;
+		}
 		mesh->_path = path;
 		readColor(input, mesh->getColor());
 		vertexCount = readVarint(input, true);
@@ -537,6 +563,10 @@ Attachment *SkeletonBinary::readAttachment(DataInput *input, Skin *skin, int slo
 		if (path.isEmpty()) path = name;
 
 		MeshAttachment *mesh = _attachmentLoader->newMeshAttachment(*skin, String(name), String(path));
+		if (mesh == NULL) {
+			setError("Error reading attachment: ", name.buffer());
+			return NULL;
+		}
 		mesh->_path = path;
 		readColor(input, mesh->getColor());
 		String skinName(readStringRef(input, skeletonData));

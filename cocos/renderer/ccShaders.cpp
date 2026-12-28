@@ -37,6 +37,8 @@ NS_CC_BEGIN
 #include "renderer/shaders/positionTextureColor.vert"
 #include "renderer/shaders/positionTextureColor.frag"
 #include "renderer/shaders/positionTextureColorAlphaTest.frag"
+#include "renderer/shaders/positionTextureColorIndex.vert"
+#include "renderer/shaders/positionTextureColorIndex.frag"
 #include "renderer/shaders/label_normal.frag"
 #include "renderer/shaders/label_distanceNormal.frag"
 #include "renderer/shaders/label_outline.frag"
@@ -45,6 +47,7 @@ NS_CC_BEGIN
 #include "renderer/shaders/positionColorLengthTexture.frag"
 #include "renderer/shaders/positionColorTextureAsPointsize.vert"
 #include "renderer/shaders/position.vert"
+#include "renderer/shaders/position.frag"
 #include "renderer/shaders/positionNoMVP.vert"
 #include "renderer/shaders/layer_radialGradient.frag"
 #include "renderer/shaders/ui_Gray.frag"
@@ -56,6 +59,8 @@ NS_CC_BEGIN
 #include "renderer/shaders/etc1_Gray.frag"
 #include "renderer/shaders/cameraClear.vert"
 #include "renderer/shaders/cameraClear.frag"
+#include "renderer/shaders/spineTwoColorTint.vert"
+#include "renderer/shaders/spineTwoColorTint.frag"
 
 
 #include "renderer/shaders/3D_color.frag"

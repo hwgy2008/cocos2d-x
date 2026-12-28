@@ -31,6 +31,29 @@ message(STATUS "HOST_SYSTEM:" ${CMAKE_HOST_SYSTEM_NAME})
 # the default behavior of build module
 option(BUILD_LUA_LIBS "Build lua libraries" OFF)
 
+# Release builds are optimized across source files, which makes the engine faster and linking slower.
+option(ENABLE_LTO "Link time optimization of release builds" ON)
+if(ENABLE_LTO)
+    if(MSVC)
+        foreach(config RELEASE MINSIZEREL)
+            string(APPEND CMAKE_C_FLAGS_${config} " /GL")
+            string(APPEND CMAKE_CXX_FLAGS_${config} " /GL")
+            string(APPEND CMAKE_EXE_LINKER_FLAGS_${config} " /LTCG")
+            string(APPEND CMAKE_SHARED_LINKER_FLAGS_${config} " /LTCG")
+            string(APPEND CMAKE_STATIC_LINKER_FLAGS_${config} " /LTCG")
+        endforeach()
+    elseif(XCODE)
+        set(CMAKE_XCODE_ATTRIBUTE_LLVM_LTO[variant=Release] YES_THIN)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        foreach(config RELEASE MINSIZEREL RELWITHDEBINFO)
+            string(APPEND CMAKE_C_FLAGS_${config} " -flto=thin")
+            string(APPEND CMAKE_CXX_FLAGS_${config} " -flto=thin")
+            string(APPEND CMAKE_EXE_LINKER_FLAGS_${config} " -flto=thin")
+            string(APPEND CMAKE_SHARED_LINKER_FLAGS_${config} " -flto=thin")
+        endforeach()
+    endif()
+endif()
+
 # include helper functions
 include(CocosBuildHelpers)
 
@@ -41,6 +64,9 @@ include(CocosConfigDefine)
 
 # config libraries dependence
 include(CocosConfigDepend)
+
+# shaders that are built ahead
+include(CocosShaders)
 
 if(COCOS_COMMAND)
     get_filename_component(cocos2dx_console_dir ${COCOS_COMMAND} DIRECTORY)

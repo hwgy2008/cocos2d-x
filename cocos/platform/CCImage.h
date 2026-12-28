@@ -92,7 +92,11 @@ public:
         //! Raw Data
         RAW_DATA,
         //! Unknown format
-        UNKNOWN
+        UNKNOWN,
+        //! ETC2, in the files of etcpack: *.pkm
+        ETC2,
+        //! ASTC, in the files of astcenc: *.astc
+        ASTC
     };
 
     /**
@@ -109,6 +113,9 @@ public:
      By default it is disabled.
      */
     static void setPVRImagesHavePremultipliedAlpha(bool haveAlphaPremultiplied);
+
+    /** The same for ETC2 and ASTC files. By default it is disabled. */
+    static void setCompressedImagesHavePremultipliedAlpha(bool haveAlphaPremultiplied);
 
     /**
     @brief Load the image from the specified path.
@@ -142,6 +149,20 @@ public:
     bool              hasPremultipliedAlpha() { return _hasPremultipliedAlpha; }
     std::string getFilePath() const { return _filePath; }
 
+    /**
+     * Lets textures created from this image use its pixels without a copy.
+     * The pixels must not be changed from then on, not even after the image is gone.
+     */
+    void shareData();
+    /**
+     * Takes over RGBA pixels without a copy. They have to be allocated with malloc() and nobody else may use them.
+     * @js NA
+     * @lua NA
+     */
+    bool initWithSharedPixels(const std::shared_ptr<void>& pixels, int width, int height, bool preMulti);
+    /** The pixels if shareData() was called, otherwise nullptr. */
+    const std::shared_ptr<void>& getSharedData() const { return _sharedData; }
+
     int                      getBitPerPixel();
     bool                     hasAlpha();
     bool                     isCompressed();
@@ -154,6 +175,14 @@ public:
      */
     bool saveToFile(const std::string &filename, bool isToRGB = true);
     void premultiplyAlpha();
+
+    /**
+     * Converts the pixels to another format. Loading threads do it, so that the thread of the game does not have to.
+     * @return False if they cannot be converted, for example because the image is compressed. They are unchanged then.
+     * @js NA
+     * @lua NA
+     */
+    bool convertToFormat(backend::PixelFormat format);
     void reversePremultipliedAlpha();   
 
 protected:
@@ -185,6 +214,7 @@ protected:
      */
     static bool PNG_PREMULTIPLIED_ALPHA_ENABLED;
     unsigned char *_data;
+    std::shared_ptr<void> _sharedData;
     ssize_t _dataLen;
     int _width;
     int _height;
@@ -219,6 +249,9 @@ protected:
     bool isPvr(const unsigned char * data, ssize_t dataLen);
     bool isEtc(const unsigned char * data, ssize_t dataLen);
     bool isS3TC(const unsigned char * data,ssize_t dataLen);
+    bool initWithETC2Data(const unsigned char * data, ssize_t dataLen);
+    bool initWithASTCData(const unsigned char * data, ssize_t dataLen);
+    bool initWithBlocks(backend::PixelFormat format, int width, int height, int blockSize, int bytesPerBlock, const unsigned char* blocks, ssize_t length);
     bool isATITC(const unsigned char *data, ssize_t dataLen);
 };
 

@@ -1,0 +1,12 @@
+Console/ConsoleUploadFile( #\d+)?$	shows live text
+Renderer/SpriteCreation( #\d+)?$	shows measured time
+Bugs/Bug14327Layer( #\d+)?$	shows the real time
+TextureCache/TextureCacheTest( #\d+)?$	shows how far loading has come
+TextureCache/TextureCacheUnbindTest( #\d+)?$	shows a texture once it is loaded; v4 crashes when the case ends before
+Actions - Progress/SpriteProgressBarTintAndFade( #\d+)?$	fixed: ProgressTimer uploads a new color
+Restored Rendering Tests/	compared with v3 by eye, v4 did not run them
+Node: Scene3D/	compared with v3 by eye, v4 did not run it
+Window Test/WindowTestFullscreen1( #\d+)?$	fixed: a screenshot covers the whole window
+FileUtils/Test(IsFileExist|IsDirectoryExist|FileFuncs|WriteString|WriteData)Async( #\d+)?$	shows how far the file operations have come
+Effects - (Basic|Advanced)/(Effect[1-5]|Shaky3DDemo|Waves3DDemo|FlipX3DDemo|FlipY3DDemo|Lens3DDemo|Ripple3DDemo|LiquidDemo|WavesDemo|TwirlDemo|ShakyTiles3DDemo|ShatteredTiles3DDemo|FadeOutTRTilesDemo|WavesTiles3DDemo|JumpTiles3DDemo|SplitRowsDemo)( #\d+)?$	fixed: NodeGrid goes back to the projection it found instead of calculating the default one again, which rounds differently (by up to 2)
+Workload/Streaming$	shows how far loading has come

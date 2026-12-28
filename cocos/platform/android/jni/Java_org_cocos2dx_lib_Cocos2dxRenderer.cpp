@@ -30,6 +30,10 @@
 #include "platform/CCApplication.h"
 #include "platform/CCFileUtils.h"
 #include "platform/android/jni/JniHelper.h"
+#include "platform/android/CCWindowSurface-android.h"
+#include "renderer/CCRenderer.h"
+#include "renderer/backend/Device.h"
+#include "renderer/backend/thread/FrameScheduler.h"
 #include <jni.h>
 
 #include "base/ccUTF8.h"
@@ -39,30 +43,47 @@ using namespace cocos2d;
 extern "C" {
 
     JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeRender(JNIEnv* env) {
+        cocos2d::WindowSurface::getInstance().followView(false);
         cocos2d::Director::getInstance()->mainLoop();
+#if COCOS2D_DEBUG > 0
+        cocos2d::WindowSurface::getInstance().reportStrayCalls();
+#endif
     }
+
+    // Whether the app was told that it is in the background.
+    static bool s_isInBackground = false;
 
     JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeOnPause() {
         if (Director::getInstance()->getOpenGLView()) {
+                s_isInBackground = true;
                 Application::getInstance()->applicationDidEnterBackground();
                 cocos2d::EventCustom backgroundEvent(EVENT_COME_TO_BACKGROUND);
                 cocos2d::Director::getInstance()->getEventDispatcher()->dispatchEvent(&backgroundEvent);
+                cocos2d::Director::getInstance()->getRenderer()->prepareForBackground();
         }
     }
 
     JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeOnResume() {
-        static bool firstTime = true;
         if (Director::getInstance()->getOpenGLView()) {
+            // It can be another view than the one that went to the background.
+            backend::Device::getInstance()->scheduler().adoptMainThread();
+            cocos2d::Director::getInstance()->getRenderer()->returnToForeground();
+
             // don't invoke at first to keep the same logic as iOS
             // can refer to https://github.com/cocos2d/cocos2d-x/issues/14206
-            if (!firstTime)
+            // The app can go to the background while it starts, so "first" is not the first call of this function.
+            if (s_isInBackground)
                 Application::getInstance()->applicationWillEnterForeground();
+            s_isInBackground = false;
 
             cocos2d::EventCustom foregroundEvent(EVENT_COME_TO_FOREGROUND);
             cocos2d::Director::getInstance()->getEventDispatcher()->dispatchEvent(&foregroundEvent);
-
-            firstTime = false;
         }
+    }
+
+    JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeOnLowMemory() {
+        if (Director::getInstance()->getOpenGLView())
+            Director::getInstance()->freeUnusedMemory();
     }
 
     JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeInsertText(JNIEnv* env, jobject thiz, jstring text) {

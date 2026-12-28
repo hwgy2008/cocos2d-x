@@ -109,9 +109,41 @@ list(APPEND COCOS_SRC ${COCOS_HEADER})
 
 add_library(cocos2d ${COCOS_SRC})
 
+# The engine is written in C++20. Its public headers stay usable from C++11, so projects keep their own standard.
+set_target_properties(cocos2d PROPERTIES CXX_STANDARD 20 OBJCXX_STANDARD 20)
+
+if(CC_ENABLE_VULKAN)
+    target_compile_definitions(cocos2d PUBLIC CC_USE_VULKAN)
+    target_include_directories(cocos2d PRIVATE ${COCOS_VULKAN_GENERATED_FOLDER})
+endif()
+
+if(ANDROID)
+    # Reports access to data shared between threads without its lock, see renderer/backend/Macros.h.
+    target_compile_definitions(cocos2d PRIVATE _LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS)
+    set_source_files_properties(renderer/backend/thread/FrameScheduler.cpp renderer/backend/executor/RenderExecutor.cpp
+        PROPERTIES COMPILE_OPTIONS -Wthread-safety)
+endif()
+
 # use external libs
+# The downloaded rapidjson defines an assignment that writes to const members. It is never used, but the Clang of
+# NDK r29 and later rejects it even so. Later versions of rapidjson deleted it, too.
+set(_rapidjson_header ${COCOS2DX_ROOT_PATH}/external/json/document.h)
+if(EXISTS ${_rapidjson_header})
+    file(READ ${_rapidjson_header} _rapidjson_text)
+    string(REPLACE "operator=(const GenericStringRef& rhs) { s = rhs.s; length = rhs.length; }" "operator=(const GenericStringRef& rhs) = delete;" _rapidjson_fixed "${_rapidjson_text}")
+    if(NOT _rapidjson_fixed STREQUAL _rapidjson_text)
+        file(WRITE ${_rapidjson_header} "${_rapidjson_fixed}")
+    endif()
+endif()
 add_subdirectory(${COCOS2DX_ROOT_PATH}/external ${ENGINE_BINARY_PATH}/external)
 target_link_libraries(cocos2d external)
+if(ANDROID)
+    # The bundled OpenSSL for arm64 is not position independent where it refers to its own symbols. The linker of
+    # NDK r23 and later accepts that only if nothing outside the app can replace them.
+    target_link_libraries(cocos2d "-Wl,--exclude-libs,libcrypto.a")
+    # Calls inside the library of the app go to the function directly instead of through a table another library could change.
+    target_link_libraries(cocos2d "-Wl,-Bsymbolic-functions")
+endif()
 
 # add base macro define and compile options
 use_cocos2dx_compile_define(cocos2d)

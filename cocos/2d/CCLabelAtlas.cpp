@@ -188,7 +188,7 @@ void LabelAtlas::updateAtlasValues()
         quads[i].tr.vertices.x = (float)(i * _itemWidth + _itemWidth);
         quads[i].tr.vertices.y = (float)(_itemHeight);
         quads[i].tr.vertices.z = 0.0f;
-        Color4B c(_displayedColor.r, _displayedColor.g, _displayedColor.b, _displayedOpacity);
+        const Color4B c = getQuadColor();
         quads[i].tl.colors = c;
         quads[i].tr.colors = c;
         quads[i].bl.colors = c;
@@ -227,17 +227,23 @@ const std::string& LabelAtlas::getString() const
     return _string;
 }
 
+Color4B LabelAtlas::getQuadColor() const
+{
+    Color4B color(_displayedColor.r, _displayedColor.g, _displayedColor.b, _displayedOpacity);
+    if (_isOpacityModifyRGB)
+    {
+        color.r *= _displayedOpacity/255.0f;
+        color.g *= _displayedOpacity/255.0f;
+        color.b *= _displayedOpacity/255.0f;
+    }
+    return color;
+}
+
 void LabelAtlas::updateColor()
 {
     if (_textureAtlas)
     {
-        Color4B color4( _displayedColor.r, _displayedColor.g, _displayedColor.b, _displayedOpacity );
-        if (_isOpacityModifyRGB)
-        {
-            color4.r *= _displayedOpacity/255.0f;
-            color4.g *= _displayedOpacity/255.0f;
-            color4.b *= _displayedOpacity/255.0f;
-        }
+        const Color4B color4 = getQuadColor();
         auto quads = _textureAtlas->getQuads();
         ssize_t length = _string.length();
         for (int index = 0; index < length; index++)

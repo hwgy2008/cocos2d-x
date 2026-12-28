@@ -56,6 +56,10 @@ public:
 
     void handleCrash();
 
+    using TestCaseVisitor = std::function<void(const std::string& name, const std::function<cocos2d::Scene*()>& create, const std::function<void(cocos2d::Scene*)>& prepare)>;
+    /** Visits every test case in registration order on the calling thread, without running it. */
+    void forEachTestCase(const TestCaseVisitor& visitor);
+
     void onEnterBackground();
     void onEnterForeground();
 
@@ -68,6 +72,7 @@ private:
     TestController();
 
     void traverseThreadFunc();
+    void visitTestList(TestList* testList, const TestCaseVisitor& visitor);
 
     void traverseTestList(TestList* testList);
     void traverseTestSuite(TestSuite* testSuite);

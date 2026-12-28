@@ -245,6 +245,9 @@ private:
 	///
 	/// Some information is ambiguous in the world transform, such as -1,-1 scale versus 180 rotation.
 	void updateAppliedTransform();
+
+	/// Sets the applied transform to the local one.
+	void resetAppliedTransform();
 };
 }
 

@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include "base/CCDirector.h"
 #include "base/ccMacros.h"
 #include "platform/android/jni/JniHelper.h"
+#include "platform/android/CCWindowSurface-android.h"
 #include "CCGL.h"
 
 #include <stdlib.h>
@@ -106,6 +107,12 @@ bool GLViewImpl::initWithFullScreen(const std::string& viewName)
 bool GLViewImpl::isOpenGLReady()
 {
     return (_screenSize.width != 0 && _screenSize.height != 0);
+}
+
+backend::SurfaceHost* GLViewImpl::getSurfaceHost()
+{
+    auto& surface = WindowSurface::getInstance();
+    return surface.isAvailable() ? surface.getHost() : nullptr;
 }
 
 void GLViewImpl::end()

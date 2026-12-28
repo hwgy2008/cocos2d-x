@@ -42,9 +42,8 @@ THE SOFTWARE.
 #if CC_ICON_SET_SUPPORT
 #include "platform/CCImage.h"
 #endif /* CC_ICON_SET_SUPPORT */
-#include "renderer/backend/metal/DeviceMTL.h"
+#include "renderer/backend/metal/MetalWindow.h"
 #include "renderer/CCRenderer.h"
-#include "renderer/backend/metal/Utils.h"
 
 NS_CC_BEGIN
 
@@ -343,7 +342,7 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
     [layer setFramebufferOnly:YES];
     [layer setDrawableSize:size];
     [contentView setLayer:layer];
-    backend::DeviceMTL::setCAMetalLayer(layer);
+    backend::MetalWindow::getInstance().setLayer(layer);
 
     /*
     *  Note that the created window and context may differ from what you requested,
@@ -422,6 +421,11 @@ void GLViewImpl::end()
     }
     // Release self. Otherwise, GLViewImpl could not be freed.
     release();
+}
+
+backend::SurfaceHost* GLViewImpl::getSurfaceHost()
+{
+    return &backend::MetalWindow::getInstance();
 }
 
 void GLViewImpl::swapBuffers()
@@ -879,7 +883,7 @@ void GLViewImpl::onGLFWWindowSizeFunCallback(GLFWwindow* /*window*/, int width, 
         //update metal attachment texture size.
         int fbWidth, fbHeight;
         glfwGetFramebufferSize(_mainWindow, &fbWidth, &fbHeight);
-        backend::Utils::resizeDefaultAttachmentTexture(fbWidth, fbHeight);
+        backend::MetalWindow::getInstance().setDrawableSize(fbWidth, fbHeight);
     }
 }
 

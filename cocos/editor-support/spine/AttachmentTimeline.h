@@ -45,6 +45,7 @@ namespace spine {
 	class SP_API AttachmentTimeline : public Timeline {
 		friend class SkeletonBinary;
 		friend class SkeletonJson;
+		friend class AnimationState;
 
 		RTTI_DECL
 
@@ -67,6 +68,9 @@ namespace spine {
 		size_t _slotIndex;
 		Vector<float> _frames;
 		Vector<String> _attachmentNames;
+
+		/// The attachment that is keyed at a time, which is not before the first frame.
+		const String& getAttachmentName(float time);
 	};
 }
 

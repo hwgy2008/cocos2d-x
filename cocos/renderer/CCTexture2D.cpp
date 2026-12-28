@@ -49,6 +49,7 @@ THE SOFTWARE.
 #include "renderer/ccShaders.h"
 #include "renderer/CCTextureUtils.h"
 #include "renderer/CCRenderer.h"
+#include "renderer/CCTrianglesCommand.h"
 
 #if CC_ENABLE_CACHE_TEXTURE_DATA
     #include "renderer/CCTextureCache.h"
@@ -71,41 +72,25 @@ namespace {
         PixelFormatInfoMapValue(backend::PixelFormat::A8, Texture2D::PixelFormatInfo(8, false, false)),
         PixelFormatInfoMapValue(backend::PixelFormat::I8, Texture2D::PixelFormatInfo(8, false, false)),
         PixelFormatInfoMapValue(backend::PixelFormat::AI88, Texture2D::PixelFormatInfo(16, false, true)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ETC2_RGB, Texture2D::PixelFormatInfo(4, true, false)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ETC2_RGBA, Texture2D::PixelFormatInfo(8, true, true)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ASTC4x4, Texture2D::PixelFormatInfo(8, true, true)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ASTC5x5, Texture2D::PixelFormatInfo(5, true, true)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ASTC6x6, Texture2D::PixelFormatInfo(4, true, true)),
+        PixelFormatInfoMapValue(backend::PixelFormat::ASTC8x8, Texture2D::PixelFormatInfo(2, true, true)),
         
-#if defined( GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG) || (CC_TARGET_PLATFORM == CC_PLATFORM_IOS)
+        // What they are, not whether the device supports them.
         PixelFormatInfoMapValue(backend::PixelFormat::PVRTC2, Texture2D::PixelFormatInfo(2, true, false)),
         PixelFormatInfoMapValue(backend::PixelFormat::PVRTC2A, Texture2D::PixelFormatInfo(2, true, true)),
         PixelFormatInfoMapValue(backend::PixelFormat::PVRTC4, Texture2D::PixelFormatInfo(4, true, false)),
         PixelFormatInfoMapValue(backend::PixelFormat::PVRTC4A, Texture2D::PixelFormatInfo(4, true, true)),
-#endif
-        
-#if defined(GL_ETC1_RGB8_OES) || (CC_TARGET_PLATFORM == CC_PLATFORM_IOS)
         PixelFormatInfoMapValue(backend::PixelFormat::ETC, Texture2D::PixelFormatInfo(4, true, false)),
-#endif
-        
-#if defined(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) || (CC_TARGET_PLATFORM == CC_PLATFORM_MAC)
         PixelFormatInfoMapValue(backend::PixelFormat::S3TC_DXT1, Texture2D::PixelFormatInfo(4, true, false)),
-#endif
-        
-#if defined(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT) || (CC_TARGET_PLATFORM == CC_PLATFORM_MAC)
         PixelFormatInfoMapValue(backend::PixelFormat::S3TC_DXT3, Texture2D::PixelFormatInfo(8, true, false)),
-#endif
-        
-#if defined(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT) || (CC_TARGET_PLATFORM == CC_PLATFORM_MAC)
         PixelFormatInfoMapValue(backend::PixelFormat::S3TC_DXT5, Texture2D::PixelFormatInfo(8, true, false)),
-#endif
-        
-#ifdef GL_ATC_RGB_AMD
         PixelFormatInfoMapValue(backend::PixelFormat::ATC_RGB, Texture2D::PixelFormatInfo(4, true, false)),
-#endif
-        
-#ifdef GL_ATC_RGBA_EXPLICIT_ALPHA_AMD
         PixelFormatInfoMapValue(backend::PixelFormat::ATC_EXPLICIT_ALPHA, Texture2D::PixelFormatInfo(8, true, false)),
-#endif
-        
-#ifdef GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD
         PixelFormatInfoMapValue(backend::PixelFormat::ATC_INTERPOLATED_ALPHA, Texture2D::PixelFormatInfo(8, true, false)),
-#endif
         //metal formats
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_IOS)
         PixelFormatInfoMapValue(backend::PixelFormat::MTL_ABGR4, Texture2D::PixelFormatInfo(16, false, true)),
@@ -157,6 +142,8 @@ Texture2D::~Texture2D()
 
     CC_SAFE_RELEASE(_texture);
     CC_SAFE_RELEASE(_programState);
+    for (auto& shared : _spriteProgramStates)
+        shared.programState->release();
 }
 
 backend::PixelFormat Texture2D::getPixelFormat() const
@@ -236,6 +223,11 @@ bool Texture2D::initWithData(const void *data, ssize_t dataLen, backend::PixelFo
 
 bool Texture2D::initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::PixelFormat pixelFormat, backend::PixelFormat renderFormat, int pixelsWide, int pixelsHigh, bool preMultipliedAlpha)
 {
+    return initWithMipmaps(mipmaps, mipmapsNum, pixelFormat, renderFormat, pixelsWide, pixelsHigh, preMultipliedAlpha, nullptr);
+}
+
+bool Texture2D::initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::PixelFormat pixelFormat, backend::PixelFormat renderFormat, int pixelsWide, int pixelsHigh, bool preMultipliedAlpha, const std::shared_ptr<void>& pixelOwner)
+{
     //the pixelFormat must be a certain value 
     CCASSERT(pixelFormat != PixelFormat::NONE && pixelFormat != PixelFormat::AUTO, "the \"pixelFormat\" param must be a certain value!");
     CCASSERT(pixelsWide > 0 && pixelsHigh > 0, "Invalid size");
@@ -262,7 +254,9 @@ bool Texture2D::initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::Pi
     if (info.compressed && !Configuration::getInstance()->supportsPVRTC()
         && !Configuration::getInstance()->supportsETC()
         && !Configuration::getInstance()->supportsS3TC()
-        && !Configuration::getInstance()->supportsATITC())
+        && !Configuration::getInstance()->supportsATITC()
+        && !Configuration::getInstance()->supportsETC2()
+        && !Configuration::getInstance()->supportsASTC())
     {
         CCLOG("cocos2d: WARNING: PVRTC/ETC images are not supported");
         return false;
@@ -312,18 +306,22 @@ bool Texture2D::initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::Pi
 
         if(info.compressed)
         {
-            _texture->updateCompressedData(data, width, height, dataLen, i);
+            if (pixelOwner)
+                _texture->updateSharedCompressedData(std::shared_ptr<void>(pixelOwner, data), width, height, dataLen, i);
+            else
+                _texture->updateCompressedData(data, width, height, dataLen, i);
+        }
+        else if (outData != data)
+        {
+            _texture->updateSharedData(std::shared_ptr<void>(outData, free), width, height, i);
+        }
+        else if (pixelOwner)
+        {
+            _texture->updateSharedData(std::shared_ptr<void>(pixelOwner, data), width, height, i);
         }
         else
         {
-            _texture->updateData(outData, width, height, i);
-        }
-
-        if(outData && outData != data && outDataLen > 0)
-        {
-            free(outData);
-            outData = nullptr;
-            outDataLen = 0;
+            _texture->updateData(data, width, height, i);
         }
         
         if (i > 0 && (width != height || ccNextPOT(width) != width ))
@@ -335,16 +333,7 @@ bool Texture2D::initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::Pi
         height = MAX(height >> 1, 1);
     }
     
-    _contentSize = Size((float)pixelsWide, (float)pixelsHigh);
-    _pixelsWide = pixelsWide;
-    _pixelsHigh = pixelsHigh;
-    _pixelFormat = pixelFormat;
-    _maxS = 1;
-    _maxT = 1;
-
-    _hasPremultipliedAlpha = preMultipliedAlpha;
-    _hasMipmaps = mipmapsNum > 1;
-
+    setImageInfo(pixelsWide, pixelsHigh, pixelFormat, preMultipliedAlpha, mipmapsNum > 1);
     return true;
 }
 
@@ -365,31 +354,9 @@ bool Texture2D::initWithImage(Image *image)
     return initWithImage(image, g_defaultAlphaPixelFormat);
 }
 
-bool Texture2D::initWithImage(Image *image, backend::PixelFormat format)
+backend::PixelFormat Texture2D::getUploadFormat(backend::PixelFormat imagePixelFormat, backend::PixelFormat format)
 {
-    if (image == nullptr)
-    {
-        CCLOG("cocos2d: Texture2D. Can't create Texture. UIImage is nil");
-        return false;
-    }
-
-    int imageWidth = image->getWidth();
-    int imageHeight = image->getHeight();
-    this->_filePath = image->getFilePath();
-    Configuration *conf = Configuration::getInstance();
-
-    int maxTextureSize = conf->getMaxTextureSize();
-    if (imageWidth > maxTextureSize || imageHeight > maxTextureSize)
-    {
-        CCLOG("cocos2d: WARNING: Image (%u x %u) is bigger than the supported %u x %u", imageWidth, imageHeight, maxTextureSize, maxTextureSize);
-        return false;
-    }
-
-    unsigned char*   tempData = image->getData();
-    Size             imageSize = Size((float)imageWidth, (float)imageHeight);
-    backend::PixelFormat      renderFormat = ((PixelFormat::NONE == format) || (PixelFormat::AUTO == format)) ? image->getPixelFormat() : format;
-    backend::PixelFormat      imagePixelFormat = image->getPixelFormat();
-    size_t           tempDataLen = image->getDataLen();
+    backend::PixelFormat      renderFormat = ((PixelFormat::NONE == format) || (PixelFormat::AUTO == format)) ? imagePixelFormat : format;
 
     
 #ifdef CC_USE_METAL
@@ -433,6 +400,79 @@ bool Texture2D::initWithImage(Image *image, backend::PixelFormat format)
     }
 #endif
 
+    return renderFormat;
+}
+
+bool Texture2D::beginWithImage(Image* image, backend::PixelFormat format)
+{
+    const auto imageFormat = image->getPixelFormat();
+    const int maxTextureSize = Configuration::getInstance()->getMaxTextureSize();
+    if (getUploadFormat(imageFormat, format) != imageFormat || !image->getSharedData() || image->getNumberOfMipmaps() > 1 || image->isCompressed() || image->getWidth() > maxTextureSize || image->getHeight() > maxTextureSize)
+        return false;
+
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+    VolatileTextureMgr::findVolotileTexture(this);
+#endif
+    if (_texture->getTextureFormat() != imageFormat)
+    {
+        backend::TextureDescriptor textureDescriptor;
+        textureDescriptor.width = image->getWidth();
+        textureDescriptor.height = image->getHeight();
+        textureDescriptor.textureFormat = imageFormat;
+        textureDescriptor.samplerDescriptor.magFilter = textureDescriptor.samplerDescriptor.minFilter = (_antialiasEnabled) ? backend::SamplerFilter::LINEAR : backend::SamplerFilter::NEAREST;
+        _texture->updateTextureDescriptor(textureDescriptor);
+    }
+    _texture->reserveData(image->getWidth(), image->getHeight());
+    _filePath = image->getFilePath();
+    setImageInfo(image->getWidth(), image->getHeight(), imageFormat, image->hasPremultipliedAlpha(), false);
+    return true;
+}
+
+void Texture2D::updateRows(Image* image, int firstRow, int rowCount)
+{
+    const auto rowBytes = image->getDataLen() / image->getHeight();
+    _texture->updateSharedSubData(std::shared_ptr<void>(image->getSharedData(), image->getData() + firstRow * rowBytes), 0, firstRow, image->getWidth(), rowCount, 0);
+}
+
+void Texture2D::setImageInfo(int pixelsWide, int pixelsHigh, backend::PixelFormat pixelFormat, bool preMultipliedAlpha, bool hasMipmaps)
+{
+    _contentSize = Size((float)pixelsWide, (float)pixelsHigh);
+    _pixelsWide = pixelsWide;
+    _pixelsHigh = pixelsHigh;
+    _pixelFormat = pixelFormat;
+    _maxS = 1;
+    _maxT = 1;
+
+    _hasPremultipliedAlpha = preMultipliedAlpha;
+    _hasMipmaps = hasMipmaps;
+}
+
+bool Texture2D::initWithImage(Image *image, backend::PixelFormat format)
+{
+    if (image == nullptr)
+    {
+        CCLOG("cocos2d: Texture2D. Can't create Texture. UIImage is nil");
+        return false;
+    }
+
+    int imageWidth = image->getWidth();
+    int imageHeight = image->getHeight();
+    this->_filePath = image->getFilePath();
+    Configuration *conf = Configuration::getInstance();
+
+    int maxTextureSize = conf->getMaxTextureSize();
+    if (imageWidth > maxTextureSize || imageHeight > maxTextureSize)
+    {
+        CCLOG("cocos2d: WARNING: Image (%u x %u) is bigger than the supported %u x %u", imageWidth, imageHeight, maxTextureSize, maxTextureSize);
+        return false;
+    }
+
+    MipmapInfo       mipmap;
+    mipmap.address = image->getData();
+    mipmap.len = static_cast<int>(image->getDataLen());
+    backend::PixelFormat      imagePixelFormat = image->getPixelFormat();
+    backend::PixelFormat      renderFormat = getUploadFormat(imagePixelFormat, format);
+
     if (image->getNumberOfMipmaps() > 1)
     {
         if (renderFormat != image->getPixelFormat())
@@ -442,7 +482,7 @@ bool Texture2D::initWithImage(Image *image, backend::PixelFormat format)
 
         //pixel format of data is not converted, renderFormat can be different from pixelFormat
         //it will be done later
-        initWithMipmaps(image->getMipmaps(), image->getNumberOfMipmaps(), image->getPixelFormat(), renderFormat, imageWidth, imageHeight, image->hasPremultipliedAlpha());
+        initWithMipmaps(image->getMipmaps(), image->getNumberOfMipmaps(), image->getPixelFormat(), renderFormat, imageWidth, imageHeight, image->hasPremultipliedAlpha(), image->getSharedData());
 
         return true;
     }
@@ -453,14 +493,14 @@ bool Texture2D::initWithImage(Image *image, backend::PixelFormat format)
             CCLOG("cocos2d: WARNING: This image is compressed and we can't convert it for now");
         }
         
-        initWithData(tempData, tempDataLen, image->getPixelFormat(), imageWidth, imageHeight, imageSize, image->hasPremultipliedAlpha());
+        initWithMipmaps(&mipmap, 1, image->getPixelFormat(), image->getPixelFormat(), imageWidth, imageHeight, image->hasPremultipliedAlpha(), image->getSharedData());
         
         return true;
     }
     else
     {
         //after conversion, renderFormat == pixelFormat of data
-        initWithData(tempData, tempDataLen, imagePixelFormat, renderFormat, imageWidth, imageHeight, imageSize, image->hasPremultipliedAlpha());
+        initWithMipmaps(&mipmap, 1, imagePixelFormat, renderFormat, imageWidth, imageHeight, image->hasPremultipliedAlpha(), image->getSharedData());
         
         return true;
     }
@@ -578,6 +618,10 @@ bool Texture2D::initWithBackendTexture(backend::TextureBackend *texture, bool pr
 void Texture2D::setRenderTarget(bool renderTarget)
 {
     _isRenderTarget = renderTarget;
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+    if (renderTarget)
+        VolatileTextureMgr::findVolotileTexture(this);
+#endif
 }
 
 bool Texture2D::hasMipmaps() const
@@ -664,6 +708,24 @@ const char* Texture2D::getStringForFormat() const
             
         case backend::PixelFormat::ETC:
             return "ETC";
+
+        case backend::PixelFormat::ETC2_RGB:
+            return "ETC2_RGB";
+
+        case backend::PixelFormat::ETC2_RGBA:
+            return "ETC2_RGBA";
+
+        case backend::PixelFormat::ASTC4x4:
+            return "ASTC4x4";
+
+        case backend::PixelFormat::ASTC5x5:
+            return "ASTC5x5";
+
+        case backend::PixelFormat::ASTC6x6:
+            return "ASTC6x6";
+
+        case backend::PixelFormat::ASTC8x8:
+            return "ASTC8x8";
 
         case backend::PixelFormat::S3TC_DXT1:
             return "S3TC_DXT1";
@@ -806,6 +868,51 @@ void Texture2D::setAlphaTexture(Texture2D* alphaTexture)
 Texture2D* Texture2D::getAlphaTexture() const
 {
     return _alphaTexture;
+}
+
+bool Texture2D::isBackendTextureInUse()
+{
+    // These do not count, and are created again if they are needed.
+    for (auto& shared : _spriteProgramStates)
+        shared.programState->release();
+    _spriteProgramStates.clear();
+    return _texture && _texture->getReferenceCount() > 1;
+}
+
+backend::ProgramState* Texture2D::getSpriteProgramState()
+{
+    auto director = Director::getInstance();
+    const auto projectionId = director->getProjectionId();
+    const auto frame = director->getTotalFrames();
+    const auto alphaTexture = _alphaTexture ? _alphaTexture->getBackendTexture() : nullptr;
+    for (auto& shared : _spriteProgramStates)
+    {
+        if (shared.projectionId == projectionId && shared.texture == _texture && shared.alphaTexture == alphaTexture)
+        {
+            shared.lastFrame = frame;
+            return shared.programState;
+        }
+    }
+
+    // The ones of this frame can be used by commands that are not rendered yet.
+    for (size_t i = _spriteProgramStates.size(); i-- > 0;)
+    {
+        if (_spriteProgramStates[i].lastFrame == frame)
+            continue;
+        _spriteProgramStates[i].programState->release();
+        _spriteProgramStates.erase(_spriteProgramStates.begin() + i);
+    }
+
+    auto program = backend::Program::getBuiltinProgram(alphaTexture ? backend::ProgramType::ETC1 : backend::ProgramType::POSITION_TEXTURE_COLOR);
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    TrianglesCommand::setVertexLayout(programState);
+    programState->setTexture(program->getUniformLocation(backend::Uniform::TEXTURE), 0, _texture);
+    if (alphaTexture)
+        programState->setTexture(program->getUniformLocation(backend::Uniform::TEXTURE1), 1, alphaTexture);
+    const auto& projection = director->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    programState->setSharedUniform(program->getUniformLocation(backend::Uniform::MVP_MATRIX), projection.m, sizeof(projection.m), projectionId);
+    _spriteProgramStates.push_back({programState, _texture, alphaTexture, projectionId, frame});
+    return programState;
 }
 
 void Texture2D::setTexParameters(const Texture2D::TexParams &desc)

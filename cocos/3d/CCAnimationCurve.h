@@ -25,6 +25,7 @@
 #ifndef __CCANIMATIONCURVE_H__
 #define __CCANIMATIONCURVE_H__
 
+#include <atomic>
 #include <cmath>
 #include <functional>
 
@@ -95,6 +96,7 @@ protected:
     float* _value;   //
     float* _keytime; //key time(0 - 1), start time _keytime[0], end time _keytime[_count - 1]
     int _count;
+    mutable std::atomic<int> _lastIndex{0}; //where the last search ended, only a hint
     int _componentSizeByte; //component size in byte, position and scale 3 * sizeof(float), rotation 4 * sizeof(float)
     
     std::function<void(float time, float* dst)> _evaluateFun; //user defined function

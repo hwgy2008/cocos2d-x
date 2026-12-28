@@ -54,6 +54,8 @@ class SP_API Slot : public SpineObject {
 
 	friend class AttachmentTimeline;
 
+	friend class AnimationState;
+
 	friend class ColorTimeline;
 
 	friend class DeformTimeline;
@@ -117,6 +119,7 @@ private:
 	bool _hasDarkColor;
 	Attachment *_attachment;
 	float _attachmentTime;
+	int _attachmentState; // Used by AnimationState to know who set the attachment.
 	Vector<float> _deform;
 };
 }

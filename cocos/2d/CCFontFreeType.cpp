@@ -125,6 +125,7 @@ bool FontFreeType::createFontObject(const std::string &fontName, float fontSize)
     FT_Face face;
     // save font name locally
     _fontName = fontName;
+    _kerningPairs.fill(KerningPair());
 
     auto it = s_cacheFontData.find(fontName);
     if (it != s_cacheFontData.end())
@@ -255,6 +256,18 @@ int * FontFreeType::getHorizontalKerningForTextUTF32(const std::u32string& text,
 }
 
 int  FontFreeType::getHorizontalKerningForChars(uint64_t firstChar, uint64_t secondChar) const
+{
+    auto& pair = _kerningPairs[(firstChar * 31 + secondChar) % _kerningPairs.size()];
+    if (pair.firstChar != firstChar || pair.secondChar != secondChar)
+    {
+        pair.kerning = findHorizontalKerningForChars(firstChar, secondChar);
+        pair.firstChar = firstChar;
+        pair.secondChar = secondChar;
+    }
+    return pair.kerning;
+}
+
+int FontFreeType::findHorizontalKerningForChars(uint64_t firstChar, uint64_t secondChar) const
 {
     // get the ID to the char we need
     int glyphIndex1 = FT_Get_Char_Index(_fontRef, static_cast<FT_ULong>(firstChar));

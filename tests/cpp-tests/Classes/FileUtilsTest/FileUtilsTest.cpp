@@ -1052,6 +1052,7 @@ std::string TestUnicodePath::subtitle() const
 void TestIsFileExistAsync::onEnter()
 {
     FileUtilsDemo::onEnter();
+    retain(); // The last answer can come after this layer was left.
     auto s = Director::getInstance()->getWinSize();
     auto sharedFileUtils = FileUtils::getInstance();
     
@@ -1065,6 +1066,7 @@ void TestIsFileExistAsync::onEnter()
         label = Label::createWithSystemFont(isExist ? "Images/grossini.xcf exists" : "Images/grossini.xcf doesn't exist", "", 20);
         label->setPosition(s.width/2, s.height/3*2);
         this->addChild(label);
+        release();
     });
 }
 
@@ -1092,6 +1094,7 @@ std::string TestIsFileExistAsync::subtitle() const
 void TestIsDirectoryExistAsync::onEnter()
 {
     FileUtilsDemo::onEnter();
+    retain(); // The last answer can come after this layer was left.
     auto s = Director::getInstance()->getWinSize();
     auto util = FileUtils::getInstance();
     int x = s.width/2, y = s.height/3;
@@ -1110,6 +1113,7 @@ void TestIsDirectoryExistAsync::onEnter()
         auto label = Label::createWithSystemFont(getMsg(exists, dir), "", 20);
         label->setPosition(x, y * 2);
         this->addChild(label);
+        release();
     });
 }
 
@@ -1137,6 +1141,7 @@ std::string TestIsDirectoryExistAsync::subtitle() const
 void TestFileFuncsAsync::onEnter()
 {
     FileUtilsDemo::onEnter();
+    retain(); // The last answer can come after this layer was left.
     auto s = Director::getInstance()->getWinSize();
     auto sharedFileUtils = FileUtils::getInstance();
     
@@ -1177,6 +1182,7 @@ void TestFileFuncsAsync::onEnter()
                     auto label = Label::createWithSystemFont("removeFile: Test file removed", "", 20);
                     label->setPosition(x, y * 1);
                     this->addChild(label);
+                    release();
                 });
             });
         });
@@ -1197,6 +1203,7 @@ std::string TestFileFuncsAsync::subtitle() const
 void TestWriteStringAsync::onEnter()
 {
     FileUtilsDemo::onEnter();
+    retain(); // The last answer can come after this layer was left.
     
     auto winSize = Director::getInstance()->getWinSize();
     
@@ -1223,6 +1230,7 @@ void TestWriteStringAsync::onEnter()
         FileUtils::getInstance()->getStringFromFile(fullPath, [=](const std::string& value) {
             CCASSERT(!value.empty(), "String should be readable");
             readResult->setString("read success: " + value);
+            release();
         });
     });
 }
@@ -1245,6 +1253,7 @@ std::string TestWriteStringAsync::subtitle() const
 void TestWriteDataAsync::onEnter()
 {
     FileUtilsDemo::onEnter();
+    retain(); // The last answer can come after this layer was left.
 
     auto winSize = Director::getInstance()->getWinSize();
 
@@ -1284,6 +1293,7 @@ void TestWriteDataAsync::onEnter()
             free(buffer);
 
             readResult->setString("read success:" + readDataStr);
+            release();
         });
     });
 }

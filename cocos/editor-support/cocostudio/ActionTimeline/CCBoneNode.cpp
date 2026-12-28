@@ -399,7 +399,9 @@ void BoneNode::draw(cocos2d::Renderer *renderer, const cocos2d::Mat4 &transform,
     }
     _customCommand.updateVertexBuffer(_vertexData, sizeof(_vertexData));
 
-   _programState->setUniform(_mvpLocation, transform.m, sizeof(transform.m));
+    // The vertices are in world space already.
+    const auto& projection = _director->getMatrix(cocos2d::MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    _programState->setUniform(_mvpLocation, projection.m, sizeof(projection.m));
 }
 
 BoneNode::~BoneNode()
@@ -413,10 +415,24 @@ bool BoneNode::init()
     updateVertices();
     updateColor();
 
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
-    auto* program = cocos2d::backend::Program::getBuiltinProgram(cocos2d::backend::ProgramType::POSITION);
-    _programState = new (std::nothrow) cocos2d::backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
+    auto programState = new (std::nothrow) cocos2d::backend::ProgramState(cocos2d::backend::Program::getBuiltinProgram(cocos2d::backend::ProgramType::POSITION_COLOR));
+    BoneNode::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+
+    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+    _customCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, 6, cocos2d::CustomCommand::BufferUsage::STATIC);
+    unsigned short indices[6] = {0, 1, 2,
+                                 0, 2, 3};
+    _customCommand.updateIndexBuffer(indices, sizeof(indices));
+
+    return true;
+}
+
+void BoneNode::setProgramState(cocos2d::backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    cocos2d::Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
 
     _mvpLocation = _programState->getUniformLocation("u_MVPMatrix");
 
@@ -433,14 +449,6 @@ bool BoneNode::init()
         vertexLayout->setAttribute("a_color", iter->second.location, cocos2d::backend::VertexFormat::FLOAT4, 3 * sizeof(float), false);
     }
     vertexLayout->setLayout(7 * sizeof(float));
-
-    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
-    _customCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, 6, cocos2d::CustomCommand::BufferUsage::STATIC);
-    unsigned short indices[6] = {0, 1, 2,
-                                 0, 2, 3};
-    _customCommand.updateIndexBuffer(indices, sizeof(indices));
-
-    return true;
 }
 
 void BoneNode::updateVertices()

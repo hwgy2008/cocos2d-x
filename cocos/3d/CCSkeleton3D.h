@@ -162,6 +162,9 @@ protected:
     
     /**set world matrix dirty flag*/
     void setWorldMatDirty(bool dirty = true);
+
+    /**calculates the world matrices of this bone and everything below it, no matter whether they are dirty*/
+    void refreshWorldMat();
     
     std::string _name; // bone name
     /**

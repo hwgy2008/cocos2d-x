@@ -627,6 +627,7 @@ CC_CONSTRUCTOR_ACCESS :
     
 protected:
     virtual void updateColor() override;
+    friend class Label; // computes the vertices of its letters like a sprite
     virtual void setTextureCoords(const Rect& rect);
     virtual void setTextureCoords(const Rect& rect, V3F_C4B_T2F_Quad* outQuad);
     virtual void setVertexCoords(const Rect& rect, V3F_C4B_T2F_Quad* outQuad);
@@ -693,6 +694,13 @@ protected:
     unsigned short* _trianglesIndex = nullptr;
     PolygonInfo  _polyInfo;
 
+    /// Call it after a change of what _polyInfo points to. Subclasses need not, their vertices are compared.
+    void setTrianglesChanged() { _trianglesRevision = 0; }
+    /// Lets the renderer recognize triangles it has already, see TrianglesCommand::setContentRevision().
+    uint64_t getTrianglesRevision();
+    uint64_t _trianglesRevision = 0;             ///< 0 after a change.
+    mutable bool _areTrianglesExposed = false;   ///< Somebody got them and may change them unnoticed.
+
     // opacity and RGB protocol
     bool _opacityModifyRGB = false;
 
@@ -701,6 +709,9 @@ protected:
     bool _flippedY = false;                 /// Whether the sprite is flipped vertically or not
 
     bool _insideBounds = true;              /// whether or not the sprite was inside bounds the previous frame
+    uint32_t _cullingId = 0;                /// Renderer::getCullingId() when _insideBounds was determined
+    void useProgramState(backend::ProgramState* programState);
+    bool _sharesProgramState = false;       /// Whether it is drawn with the program state of its texture, see Texture2D::getSpriteProgramState()
 
     std::string _fileName;
     int _fileType = 0;

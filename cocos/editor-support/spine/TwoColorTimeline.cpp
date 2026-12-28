@@ -88,15 +88,15 @@ void TwoColorTimeline::apply(Skeleton &skeleton, float lastTime, float time, Vec
 				return;
 			case MixBlend_First: {
 				Color &color = slot.getColor();
-				color.r += (color.r - slot._data.getColor().r) * alpha;
-				color.g += (color.g - slot._data.getColor().g) * alpha;
-				color.b += (color.b - slot._data.getColor().b) * alpha;
-				color.a += (color.a - slot._data.getColor().a) * alpha;
+				color.r += (slot._data.getColor().r - color.r) * alpha;
+				color.g += (slot._data.getColor().g - color.g) * alpha;
+				color.b += (slot._data.getColor().b - color.b) * alpha;
+				color.a += (slot._data.getColor().a - color.a) * alpha;
 
 				Color &darkColor = slot.getDarkColor();
-				darkColor.r += (darkColor.r - slot._data.getDarkColor().r) * alpha;
-				darkColor.g += (darkColor.g - slot._data.getDarkColor().g) * alpha;
-				darkColor.b += (darkColor.b - slot._data.getDarkColor().b) * alpha;
+				darkColor.r += (slot._data.getDarkColor().r - darkColor.r) * alpha;
+				darkColor.g += (slot._data.getDarkColor().g - darkColor.g) * alpha;
+				darkColor.b += (slot._data.getDarkColor().b - darkColor.b) * alpha;
 				return;
 			}
 			default:

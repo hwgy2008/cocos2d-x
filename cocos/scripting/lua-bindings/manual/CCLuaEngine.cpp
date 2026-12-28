@@ -36,7 +36,9 @@
 #include "base/CCDirector.h"
 #include "base/CCEventCustom.h"
 
+#ifdef _MSC_VER // Clang obeys it as well when it builds for Android, where there is no such library.
 #pragma comment(lib,"lua51.lib")
+#endif
 
 NS_CC_BEGIN
 

@@ -28,6 +28,7 @@
 #define __cocos2d_libs__CCTouchEventListener__
 
 #include "base/CCEventListener.h"
+#include "base/CCVector.h"
 #include <vector>
 
 /**
@@ -89,7 +90,7 @@ CC_CONSTRUCTOR_ACCESS:
     bool init();
     
 private:
-    std::vector<Touch*> _claimedTouches;
+    Vector<Touch*> _claimedTouches; // Retained, or a new touch could get the address of an old one that is still in here.
     bool _needSwallow;
     
     friend class EventDispatcher;

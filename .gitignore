@@ -182,3 +182,9 @@ temp/
 # external libs zip
 *.zip
 **/simulator/
+
+# Native builds of the Android Gradle plugin
+.cxx/
+
+# Built for one computer, see tools/ccshader/README.md
+/tools/ccshader/prebuilt/

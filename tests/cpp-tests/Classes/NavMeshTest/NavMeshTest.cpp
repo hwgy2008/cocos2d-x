@@ -270,6 +270,7 @@ NavMeshBasicTestDemo::NavMeshBasicTestDemo()
 
 NavMeshBasicTestDemo::~NavMeshBasicTestDemo()
 {
+    CC_SAFE_RELEASE(_debugLabel);
 }
 
 std::string NavMeshBasicTestDemo::title() const
@@ -342,7 +343,9 @@ NavMeshAdvanceTestDemo::NavMeshAdvanceTestDemo()
 
 NavMeshAdvanceTestDemo::~NavMeshAdvanceTestDemo()
 {
-
+    CC_SAFE_RELEASE(_obstacleLabel);
+    CC_SAFE_RELEASE(_agentLabel);
+    CC_SAFE_RELEASE(_debugLabel);
 }
 
 bool NavMeshAdvanceTestDemo::init()

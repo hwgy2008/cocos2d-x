@@ -31,7 +31,6 @@
 
 NS_CC_BEGIN
 
-int StencilStateManager::s_layer = -1;
 
 StencilStateManager::StencilStateManager()
 {
@@ -106,10 +105,10 @@ bool StencilStateManager::isInverted()const
 void StencilStateManager::updateLayerMask()
 {
     // increment the current layer
-    s_layer++;
+    const auto layer = ++Director::getInstance()->getRenderer()->_stencilLayer;
 
     // mask of the current layer (ie: for layer 3: 00000100)
-    _currentLayerMask = 0x1 << s_layer;
+    _currentLayerMask = 0x1 << layer;
     // mask of all layers less than the current (ie: for layer 3: 00000011)
     int mask_layer_l = _currentLayerMask - 1;
     // mask of all layers less than or equal to the current (ie: for layer 3: 00000111)
@@ -120,6 +119,7 @@ void StencilStateManager::onBeforeVisit(float globalZOrder)
 {
     _customCommand.setBeforeCallback(CC_CALLBACK_0(StencilStateManager::onBeforeDrawQuadCmd, this));
     _customCommand.setAfterCallback(CC_CALLBACK_0(StencilStateManager::onAfterDrawQuadCmd, this));
+    _customCommand.setNativeCallbacks(false);
 
     // draw a fullscreen solid rectangle to clear the stencil buffer
     drawFullScreenQuadClearStencil(globalZOrder);
@@ -129,6 +129,7 @@ void StencilStateManager::onBeforeVisit(float globalZOrder)
 void StencilStateManager::onBeforeDrawQuadCmd()
 {
     auto renderer = Director::getInstance()->getRenderer();
+    renderer->requireStencil();
     updateLayerMask();
     // manually save the stencil state
     _currentStencilEnabled = renderer->getStencilTest();
@@ -227,7 +228,7 @@ void StencilStateManager::onAfterVisit()
     }
     
     // we are done using this layer, decrement
-    s_layer--;
+    --renderer->_stencilLayer;
 }
 
 

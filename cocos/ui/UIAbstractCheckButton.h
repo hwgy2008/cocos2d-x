@@ -195,6 +195,7 @@ protected:
     virtual void onPressStateChangedToNormal() override;
     virtual void onPressStateChangedToPressed() override;
     virtual void onPressStateChangedToDisabled() override;
+    void updateCrossVisibility();
     
     void setupBackgroundTexture();
     void loadTextureBackGround(SpriteFrame* spriteFrame);

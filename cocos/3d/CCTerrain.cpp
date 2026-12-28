@@ -36,6 +36,7 @@ USING_NS_CC;
 #include "renderer/backend/Program.h"
 #include "renderer/backend/Buffer.h"
 #include "base/CCDirector.h"
+#include "renderer/CCTextureCache.h"
 #include "base/ccTypes.h"
 #include "base/CCEventType.h"
 #include "2d/CCCamera.h"
@@ -61,6 +62,14 @@ namespace {
         if ((number > 0) && (number&(number - 1)) == 0)
             flag = true;
         return flag;
+    }
+
+    // The file is loaded again after the graphics context was lost.
+    void reloadWithContext(Texture2D* texture, const std::string& fileName)
+    {
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+        VolatileTextureMgr::addImageTexture(texture, fileName);
+#endif
     }
 }
 
@@ -107,7 +116,8 @@ void cocos2d::Terrain::setLightMap(const std::string& fileName)
     tRepeatParams.sAddressMode = backend::SamplerAddressMode::REPEAT;
     tRepeatParams.tAddressMode = backend::SamplerAddressMode::REPEAT;
     _lightMap->setTexParameters(tRepeatParams);
-
+    reloadWithContext(_lightMap, fileName);
+    CC_SAFE_RELEASE(image);
 }
 
 void cocos2d::Terrain::setLightDir(const Vec3& lightDir)
@@ -264,19 +274,7 @@ Terrain::Terrain()
     : _alphaMap(nullptr)
     , _lightMap(nullptr)
     , _lightDir(-1.f, -1.f, 0.f)
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    , _backToForegroundListener(nullptr)
-#endif
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED,
-        [this](EventCustom*)
-    {
-        reload();
-    }
-    );
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, 1);
-#endif
 #ifdef CC_USE_METAL
     auto image = new (std::nothrow)Image();
     bool CC_UNUSED isOK = image->initWithRawData(cc_2x2_white_image, sizeof(cc_2x2_white_image), 2, 2, 8);
@@ -492,10 +490,6 @@ Terrain::~Terrain()
             }
         }
     }
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
 }
 
 cocos2d::Vec3 Terrain::getNormal(int pixel_x, int pixel_y) const
@@ -682,9 +676,10 @@ void Terrain::setAlphaMap(cocos2d::Texture2D * newAlphaMapTexture)
 
 void Terrain::setDetailMap(unsigned int index, DetailMap detailMap)
 {
-    if (index > 4)
+    if (index >= 4)
     {
         CCLOG("invalid DetailMap index %d\n", index);
+        return;
     }
     _terrainData._detailMaps[index] = detailMap;
     if (_detailMapTextures[index])
@@ -696,6 +691,7 @@ void Terrain::setDetailMap(unsigned int index, DetailMap detailMap)
     auto textImage = new (std::nothrow)Image();
     textImage->initWithImageFile(detailMap._detailMapSrc);
     _detailMapTextures[index]->initWithImage(textImage);
+    reloadWithContext(_detailMapTextures[index], detailMap._detailMapSrc);
     delete textImage;
 }
 
@@ -870,6 +866,7 @@ bool Terrain::initTextures()
         textImage->initWithImageFile(_terrainData._detailMaps[0]._detailMapSrc);
         auto texture = new (std::nothrow)Texture2D();
         texture->initWithImage(textImage);
+        reloadWithContext(texture, _terrainData._detailMaps[0]._detailMapSrc);
         texture->generateMipmap();
         _detailMapTextures[0] = texture;
         texParam.minFilter = backend::SamplerFilter::LINEAR;
@@ -884,6 +881,7 @@ bool Terrain::initTextures()
         image->initWithImageFile(_terrainData._alphaMapSrc);
         _alphaMap = new (std::nothrow)Texture2D();
         _alphaMap->initWithImage(image);
+        reloadWithContext(_alphaMap, _terrainData._alphaMapSrc);
         texParam.sAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
         texParam.tAddressMode = backend::SamplerAddressMode::CLAMP_TO_EDGE;
         texParam.minFilter = backend::SamplerFilter::LINEAR;
@@ -897,6 +895,7 @@ bool Terrain::initTextures()
             textImage->initWithImageFile(_terrainData._detailMaps[i]._detailMapSrc);
             auto texture = new (std::nothrow)Texture2D();
             texture->initWithImage(textImage);
+            reloadWithContext(texture, _terrainData._detailMaps[i]._detailMapSrc);
             delete textImage;
             texture->generateMipmap();
             _detailMapTextures[i] = texture;
@@ -925,6 +924,9 @@ void Terrain::reload()
         }
     }
 
+    for (auto& texture : _detailMapTextures)
+        CC_SAFE_RELEASE_NULL(texture);
+    CC_SAFE_RELEASE_NULL(_alphaMap);
     initTextures();
     _chunkLodIndicesSet.clear();
     _chunkLodIndicesSkirtSet.clear();
@@ -975,6 +977,8 @@ void Terrain::Chunk::bindAndDraw()
 
     auto *renderer = Director::getInstance()->getRenderer();
     CCASSERT(_buffer && _chunkIndices._indexBuffer, "buffer should not be nullptr");
+    if (_buffer->isContentLost())
+        _buffer->updateData(&_originalVertices[0], sizeof(TerrainVertexData) * _originalVertices.size());
     _command.setIndexBuffer(_chunkIndices._indexBuffer, backend::IndexFormat::U_SHORT);
     _command.setVertexBuffer(_buffer);
     _command.getPipelineDescriptor().programState = _terrain->_programState; 
@@ -1097,6 +1101,7 @@ Terrain::Chunk::Chunk(Terrain *terrain)
 
     _command.setBeforeCallback(CC_CALLBACK_0(Terrain::onBeforeDraw, terrain));
     _command.setAfterCallback(CC_CALLBACK_0(Terrain::onAfterDraw, terrain));
+    _command.setNativeCallbacks(false);
 
     auto &pipelineDescriptor = _command.getPipelineDescriptor();
     pipelineDescriptor.blendDescriptor.blendEnabled = false;

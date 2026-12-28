@@ -62,17 +62,28 @@ bool Skybox::init()
 
     _customCommand.setBeforeCallback(CC_CALLBACK_0(Skybox::onBeforeDraw, this));
     _customCommand.setAfterCallback(CC_CALLBACK_0(Skybox::onAfterDraw, this));
+    _customCommand.setNativeCallbacks(false);
 
     // create and set our custom shader
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::SKYBOX_3D);
-    _programState = new backend::ProgramState(program);
+    auto programState = new backend::ProgramState(program);
+    setProgramState(programState);
+    programState->release();
 
-    auto &pipelineDescriptor = _customCommand.getPipelineDescriptor();
-    auto layout = _programState->getVertexLayout();
-
-    pipelineDescriptor.programState = _programState;
     // disable blend
-    pipelineDescriptor.blendDescriptor.blendEnabled = false; 
+    _customCommand.getPipelineDescriptor().blendDescriptor.blendEnabled = false;
+
+    initBuffers();
+    return true;
+}
+
+void Skybox::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+
+    auto layout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
     const auto& iter = attributeInfo.find(shaderinfos::attribute::ATTRIBUTE_NAME_POSITION);
     if(iter != attributeInfo.end())
@@ -84,9 +95,8 @@ bool Skybox::init()
     _uniformColorLoc = _programState->getUniformLocation("u_color");
     _uniformCameraRotLoc = _programState->getUniformLocation("u_cameraRot");
     _uniformEnvLoc = _programState->getUniformLocation("u_Env");
-
-    initBuffers();
-    return true;
+    if (_texture)
+        _programState->setTexture(_uniformEnvLoc, 0, _texture->getBackendTexture());
 }
 
 bool Skybox::init(const std::string& positive_x, const std::string& negative_x,

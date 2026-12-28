@@ -35,11 +35,6 @@
 #include "3d/CCBundle3D.h"
 
 #include "base/ccMacros.h"
-#include "base/CCEventCustom.h"
-#include "base/CCEventListenerCustom.h"
-#include "base/CCEventDispatcher.h"
-#include "base/CCEventType.h"
-#include "base/CCDirector.h"
 
 #include "renderer/backend/Buffer.h"
 #include "renderer/backend/Device.h"
@@ -71,39 +66,11 @@ backend::Buffer* MeshIndexData::getVertexBuffer() const
 
 MeshIndexData::MeshIndexData()
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, [this](EventCustom*){
-        _indexBuffer->updateData((void*)_indexData.data(), _indexData.size() * sizeof(_indexData[0]));
-    });
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, 1);
-#endif
-}
-
-void MeshIndexData::setIndexData(const cocos2d::MeshData::IndexArray &indexdata)
-{
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    if(_indexData.size() > 0)
-        return;
-    _indexData = indexdata;
-#endif
 }
 
 MeshIndexData::~MeshIndexData()
 {
     CC_SAFE_RELEASE(_indexBuffer);
-    _indexData.clear();
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
-}
-
-void MeshVertexData::setVertexData(const std::vector<float> &vertexData)
-{
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    if(_vertexData.size() > 0)
-        return;
-    _vertexData = vertexData;
-#endif
 }
 
 MeshVertexData* MeshVertexData::create(const MeshData& meshdata)
@@ -118,10 +85,6 @@ MeshVertexData* MeshVertexData::create(const MeshData& meshdata)
     
     if(vertexdata->_vertexBuffer)
     {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        vertexdata->setVertexData(meshdata.vertex);
-        vertexdata->_vertexBuffer->usingDefaultStoredData(false);
-#endif
         vertexdata->_vertexBuffer->updateData((void*)&meshdata.vertex[0], meshdata.vertex.size() * sizeof(meshdata.vertex[0]));
     }
     
@@ -131,9 +94,6 @@ MeshVertexData* MeshVertexData::create(const MeshData& meshdata)
         auto& index = meshdata.subMeshIndices[i];
         auto indexBuffer = backend::Device::getInstance()->newBuffer(index.size() * sizeof(index[0]), backend::BufferType::INDEX, backend::BufferUsage::STATIC);
         indexBuffer->autorelease();
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        indexBuffer->usingDefaultStoredData(false);
-#endif
         indexBuffer->updateData((void*)index.data(), index.size() * sizeof(index[0]));
         
         std::string id = (i < meshdata.subMeshIds.size() ? meshdata.subMeshIds[i] : "");
@@ -145,9 +105,6 @@ MeshVertexData* MeshVertexData::create(const MeshData& meshdata)
         }
         else
             indexdata = MeshIndexData::create(id, vertexdata, indexBuffer, meshdata.subMeshAABB[i]);
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        indexdata->setIndexData(index);
-#endif
         vertexdata->_indexs.pushBack(indexdata);
     }
     
@@ -175,22 +132,12 @@ bool MeshVertexData::hasVertexAttrib(shaderinfos::VertexKey attrib) const
 
 MeshVertexData::MeshVertexData()
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, [this](EventCustom*){
-        _vertexBuffer->updateData((void*)_vertexData.data(), _vertexData.size() * sizeof(_vertexData[0]));
-    });
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, 1);
-#endif
 }
 
 MeshVertexData::~MeshVertexData()
 {
     CC_SAFE_RELEASE(_vertexBuffer);
     _indexs.clear();
-    _vertexData.clear();
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
 }
 
 NS_CC_END

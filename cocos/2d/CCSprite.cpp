@@ -27,6 +27,7 @@ THE SOFTWARE.
 ****************************************************************************/
 #include "2d/CCSprite.h"
 #include <algorithm>
+#include <typeinfo>
 #include <stddef.h> // offsetof
 #include "base/ccTypes.h"
 #include "2d/CCSpriteBatchNode.h"
@@ -241,6 +242,7 @@ bool Sprite::initWithPolygon(const cocos2d::PolygonInfo &info)
     if(texture && initWithTexture(texture))
     {
         _polyInfo = info;
+        setTrianglesChanged();
         _renderMode = RenderMode::POLYGON;
         Node::setContentSize(_polyInfo.getRect().size / _director->getContentScaleFactor());
         ret = true;
@@ -270,6 +272,7 @@ bool Sprite::initWithTexture(Texture2D *texture, const Rect& rect, bool rotated)
 
         // clean the Quad
         memset(&_quad, 0, sizeof(_quad));
+        setTrianglesChanged();
 
         // Atlas: Color
         _quad.bl.colors = Color4B::WHITE;
@@ -349,28 +352,7 @@ void Sprite::setTexture(const std::string &filename)
 void Sprite::setVertexLayout()
 {
     //set vertexLayout according to V3F_C4B_T2F structure
-    //auto& vertexLayout = _trianglesCommand.getPipelineDescriptor().vertexLayout;
-    auto vertexLayout = _programState->getVertexLayout();
-    ///a_position
-    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_POSITION,
-                              _programState->getAttributeLocation(backend::Attribute::POSITION),
-                              backend::VertexFormat::FLOAT3,
-                              0,
-                              false);
-    ///a_texCoord
-    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_TEXCOORD,
-                              _programState->getAttributeLocation(backend::Attribute::TEXCOORD),
-                              backend::VertexFormat::FLOAT2,
-                              offsetof(V3F_C4B_T2F, texCoords),
-                              false);
-    
-    ///a_color
-    vertexLayout->setAttribute(backend::ATTRIBUTE_NAME_COLOR,
-                              _programState->getAttributeLocation(backend::Attribute::COLOR),
-                              backend::VertexFormat::UBYTE4,
-                              offsetof(V3F_C4B_T2F, colors),
-                              true);
-    vertexLayout->setLayout(sizeof(V3F_C4B_T2F));
+    TrianglesCommand::setVertexLayout(_programState);
 }
 
 void Sprite::updateShaders(const char* vert, const char* frag)
@@ -396,29 +378,37 @@ void Sprite::setProgramState(backend::ProgramType type)
 
 void Sprite::setProgramState(backend::ProgramState *programState)
 {
-    CCASSERT(programState, "argument should not be nullptr");
-    auto& pipelineDescriptor = _trianglesCommand.getPipelineDescriptor();
-    if (_programState != programState)
-    {
-        CC_SAFE_RELEASE(_programState);
-        _programState = programState;
-        CC_SAFE_RETAIN(programState);
-    }
-    pipelineDescriptor.programState = _programState;
+    useProgramState(programState);
+    setMVPMatrixUniform();
+}
 
-    _mvpMatrixLocation = pipelineDescriptor.programState->getUniformLocation(backend::Uniform::MVP_MATRIX);
-    _textureLocation = pipelineDescriptor.programState->getUniformLocation(backend::Uniform::TEXTURE);
-    _alphaTextureLocation = pipelineDescriptor.programState->getUniformLocation(backend::Uniform::TEXTURE1);
+void Sprite::useProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "argument should not be nullptr");
+    _sharesProgramState = false;
+    Node::setProgramState(programState);
+    _trianglesCommand.setProgramState(_programState);
+
+    _mvpMatrixLocation = _programState->getUniformLocation(backend::Uniform::MVP_MATRIX);
+    _textureLocation = _programState->getUniformLocation(backend::Uniform::TEXTURE);
+    _alphaTextureLocation = _programState->getUniformLocation(backend::Uniform::TEXTURE1);
 
     setVertexLayout();
     updateProgramStateTexture();
-    setMVPMatrixUniform();
 }
 
 void Sprite::setTexture(Texture2D *texture)
 {
     auto isETC1 = texture && texture->getAlphaTextureName();
-    setProgramState((isETC1) ? backend::ProgramType::ETC1 : backend::ProgramType::POSITION_TEXTURE_COLOR);
+    // Of the built-in programs the one that fits the texture is chosen. A program set by the user stays.
+    const auto programType = _programState ? _programState->getProgram()->getProgramType() : backend::ProgramType::POSITION_TEXTURE_COLOR;
+    // A class derived from this one can rely on having a program state.
+    if (!_programState && typeid(*this) == typeid(Sprite))
+        _sharesProgramState = true;
+    else if (programType == backend::ProgramType::POSITION_TEXTURE_COLOR || programType == backend::ProgramType::ETC1)
+        setProgramState((isETC1) ? backend::ProgramType::ETC1 : backend::ProgramType::POSITION_TEXTURE_COLOR);
+    else if (programType == backend::ProgramType::GRAY_SCALE || programType == backend::ProgramType::ETC1_GRAY)
+        setProgramState((isETC1) ? backend::ProgramType::ETC1_GRAY : backend::ProgramType::GRAY_SCALE);
     CCASSERT(! _batchNode || (texture &&  texture == _batchNode->getTexture()), "CCSprite: Batched sprites should use the same texture as the batchnode");
     // accept texture==nil as argument
     CCASSERT( !texture || dynamic_cast<Texture2D*>(texture), "setTexture expects a Texture2D. Invalid argument");
@@ -455,7 +445,7 @@ void Sprite::setTexture(Texture2D *texture)
 
 void Sprite::updateProgramStateTexture()
 {
-    if (_texture == nullptr || _texture->getBackendTexture() == nullptr)
+    if (_sharesProgramState || _texture == nullptr || _texture->getBackendTexture() == nullptr)
         return;
 
     auto programState = _trianglesCommand.getPipelineDescriptor().programState;
@@ -491,6 +481,7 @@ void Sprite::setTextureRect(const Rect& rect, bool rotated, const Size& untrimme
 
 void Sprite::updatePoly()
 {
+    setTrianglesChanged();
     // There are 3 cases:
     //
     // A) a non 9-sliced, non stretched
@@ -753,8 +744,8 @@ void Sprite::setCenterRectNormalized(const cocos2d::Rect &rectTopLeft)
         if (rect.equals(Rect(0,0,1,1)))
         {
             _renderMode = RenderMode::QUAD;
-            free(_trianglesVertex);
-            free(_trianglesIndex);
+            Renderer::freeAfterRendering(_trianglesVertex);
+            Renderer::freeAfterRendering(_trianglesIndex);
             _trianglesVertex = nullptr;
             _trianglesIndex = nullptr;
         }
@@ -1100,24 +1091,19 @@ void Sprite::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
     if (_texture == nullptr || _texture->getBackendTexture() == nullptr)
         return;
     
-    //TODO: arnold: current camera can be a non-default one.
-    setMVPMatrixUniform();
-
 #if CC_USE_CULLING
-    // Don't calculate the culling if the transform was not updated
-    auto visitingCamera = Camera::getVisitingCamera();
-    auto defaultCamera = Camera::getDefaultCamera();
-    if (visitingCamera == nullptr)
-        _insideBounds = true;
-    else if (visitingCamera == defaultCamera)
-        _insideBounds = ((flags & FLAGS_TRANSFORM_DIRTY) || visitingCamera->isViewProjectionUpdated()) ? renderer->checkVisibility(transform, _contentSize) : _insideBounds;
-    else
-        // XXX: this always return true since
-        _insideBounds = renderer->checkVisibility(transform, _contentSize);
+    // Don't calculate the culling if neither the transform nor the camera was updated
+    _insideBounds = renderer->updateVisibility(_insideBounds, _cullingId, transform, _contentSize, (flags & FLAGS_TRANSFORM_DIRTY) != 0);
 
     if(_insideBounds)
 #endif
     {
+        //TODO: arnold: current camera can be a non-default one.
+        if (_sharesProgramState)
+            _trianglesCommand.setProgramState(_texture->getSpriteProgramState());
+        else
+            setMVPMatrixUniform();
+        _trianglesCommand.setContentRevision(getTrianglesRevision());
         _trianglesCommand.init(_globalZOrder,
                                _texture,
                                _blendFunc,
@@ -1494,6 +1480,7 @@ bool Sprite::isFlippedY() const
 
 void Sprite::flipX()
 {
+    setTrianglesChanged();
     if (_renderMode == RenderMode::QUAD_BATCHNODE)
         setDirty(true);
     else if (_renderMode == RenderMode::POLYGON)
@@ -1510,6 +1497,7 @@ void Sprite::flipX()
 
 void Sprite::flipY()
 {
+    setTrianglesChanged();
     if (_renderMode == RenderMode::QUAD_BATCHNODE)
         setDirty(true);
     else if (_renderMode == RenderMode::POLYGON)
@@ -1540,6 +1528,7 @@ void Sprite::updateColor()
         color4.b *= _displayedOpacity / 255.0f;
     }
 
+    setTrianglesChanged();
     for (unsigned int i = 0; i < _polyInfo.triangles.vertCount; i++)
         _polyInfo.triangles.verts[i].colors = color4;
 
@@ -1617,6 +1606,7 @@ void Sprite::setSpriteFrame(SpriteFrame *spriteFrame)
     if (spriteFrame->hasPolygonInfo())
     {
         _polyInfo = spriteFrame->getPolygonInfo();
+        setTrianglesChanged();
         _renderMode = RenderMode::POLYGON;
         if (_flippedX) flipX();
         if (_flippedY) flipY();
@@ -1690,6 +1680,7 @@ void Sprite::setBatchNode(SpriteBatchNode *spriteBatchNode)
         float y1 = _offsetPosition.y;
         float x2 = x1 + _rect.size.width;
         float y2 = y1 + _rect.size.height;
+        setTrianglesChanged();
         _quad.bl.vertices.set( x1, y1, 0 );
         _quad.br.vertices.set(x2, y1, 0);
         _quad.tl.vertices.set(x1, y2, 0);
@@ -1739,25 +1730,63 @@ std::string Sprite::getDescription() const
 
 const PolygonInfo& Sprite::getPolygonInfo() const
 {
+    _areTrianglesExposed = true;
     return _polyInfo;
 }
 
 void Sprite::setPolygonInfo(const PolygonInfo& info)
 {
     _polyInfo = info;
+    setTrianglesChanged();
     _renderMode = RenderMode::POLYGON;
+}
+
+uint64_t Sprite::getTrianglesRevision()
+{
+    static uint64_t lastRevision = 0;
+    if (_areTrianglesExposed)
+        return 0;
+    if (!_trianglesRevision)
+    {
+        // Subclasses can write to the vertices.
+        if (typeid(*this) != typeid(Sprite))
+        {
+            _areTrianglesExposed = true;
+            return 0;
+        }
+        _trianglesRevision = ++lastRevision;
+    }
+    return _trianglesRevision;
 }
 
 void Sprite::setMVPMatrixUniform()
 {
+    if (_sharesProgramState)
+        return;
     const auto& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     auto programState = _trianglesCommand.getPipelineDescriptor().programState;
     if (programState && _mvpMatrixLocation)
-        programState->setUniform(_mvpMatrixLocation, projectionMat.m, sizeof(projectionMat.m));
+        programState->setSharedUniform(_mvpMatrixLocation, projectionMat.m, sizeof(projectionMat.m), Director::getInstance()->getProjectionId());
 }
 
 backend::ProgramState* Sprite::getProgramState() const
 {
+    // Who asks for it can change it, so from now on the sprite needs one of its own.
+    if (_sharesProgramState)
+    {
+        auto self = const_cast<Sprite*>(this);
+        if (_trianglesCommand.isQueued())
+        {
+            // It is drawn with the projection it was visited with, which can be the one of a render texture.
+            auto programState = self->_trianglesCommand.getPipelineDescriptor().programState->clone();
+            self->useProgramState(programState);
+            CC_SAFE_RELEASE(programState);
+        }
+        else
+        {
+            self->setProgramState(_texture && _texture->getAlphaTextureName() ? backend::ProgramType::ETC1 : backend::ProgramType::POSITION_TEXTURE_COLOR);
+        }
+    }
     return _programState;
 }
 

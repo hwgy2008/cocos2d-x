@@ -23,7 +23,6 @@
  ****************************************************************************/
  
 #include "UtilsGL.h"
-#include "ProgramGL.h"
 #include "renderer/backend/Types.h"
 
 CC_BACKEND_BEGIN
@@ -88,20 +87,15 @@ GLsizei UtilsGL::getGLDataTypeSize(GLenum size)
     GLsizei ret = 0;
     switch (size)
     {
-    case GL_BOOL:
     case GL_BYTE:
     case GL_UNSIGNED_BYTE:
         ret = sizeof(GLbyte);
         break;
-    case GL_BOOL_VEC2:
     case GL_SHORT:
     case GL_UNSIGNED_SHORT:
         ret = sizeof(GLshort);
         break;
-    case GL_BOOL_VEC3:
-        ret = sizeof(GLboolean);
-        break;
-    case GL_BOOL_VEC4:
+    case GL_BOOL: // Set as integers, like the ones with more components.
     case GL_INT:
     case GL_UNSIGNED_INT:
     case GL_FLOAT:
@@ -109,15 +103,18 @@ GLsizei UtilsGL::getGLDataTypeSize(GLenum size)
         break;
     case GL_FLOAT_VEC2:
     case GL_INT_VEC2:
+    case GL_BOOL_VEC2:
         ret = sizeof(GLfloat) * 2;
         break;
     case GL_FLOAT_VEC3:
     case GL_INT_VEC3:
+    case GL_BOOL_VEC3:
         ret = sizeof(GLfloat) * 3;
         break;
     case GL_FLOAT_MAT2:
     case GL_FLOAT_VEC4:
     case GL_INT_VEC4:
+    case GL_BOOL_VEC4:
         ret = sizeof(GLfloat) * 4;
         break;
     case GL_FLOAT_MAT3:
@@ -150,17 +147,8 @@ GLint UtilsGL::toGLMagFilter(SamplerFilter magFilter)
     return ret;
 }
 
-GLint UtilsGL::toGLMinFilter(SamplerFilter minFilter, bool hasMipmaps, bool isPow2)
+GLint UtilsGL::toGLMinFilter(SamplerFilter minFilter)
 {
-    if (hasMipmaps && !isPow2)
-    {
-        CCLOG("Change minification filter to either NEAREST or LINEAR since non-power-of-two texture occur in %s %s %d", __FILE__, __FUNCTION__, __LINE__);
-        if (SamplerFilter::LINEAR == minFilter)
-            return GL_LINEAR;
-        else
-            return GL_NEAREST;
-    }
-
     switch (minFilter)
     {
         case SamplerFilter::LINEAR:
@@ -182,15 +170,9 @@ GLint UtilsGL::toGLMinFilter(SamplerFilter minFilter, bool hasMipmaps, bool isPo
     return GL_NEAREST;
 }
 
-GLint UtilsGL::toGLAddressMode(SamplerAddressMode addressMode, bool isPow2)
+GLint UtilsGL::toGLAddressMode(SamplerAddressMode addressMode)
 {
     GLint ret = GL_REPEAT;
-    if (!isPow2 && (addressMode != SamplerAddressMode::CLAMP_TO_EDGE))
-    {
-        CCLOG("Change texture wrap mode to CLAMP_TO_EDGE since non-power-of-two texture occur in %s %s %d", __FILE__, __FUNCTION__, __LINE__);
-        return GL_CLAMP_TO_EDGE;
-    }
-
     switch (addressMode)
     {
     case SamplerAddressMode::REPEAT:
@@ -218,6 +200,13 @@ void UtilsGL::toGLTypes(PixelFormat textureFormat, GLint &internalFormat, GLuint
         format = GL_RGBA;
         type = GL_UNSIGNED_BYTE;
         break;
+#ifdef CC_PLATFORM_PC
+    case PixelFormat::BGRA8888:
+        internalFormat = GL_RGBA;
+        format = GL_BGRA;
+        type = GL_UNSIGNED_BYTE;
+        break;
+#endif
     case PixelFormat::RGB888:
         internalFormat = GL_RGB;
         format = GL_RGB;
@@ -252,6 +241,23 @@ void UtilsGL::toGLTypes(PixelFormat textureFormat, GLint &internalFormat, GLuint
         internalFormat = GL_RGBA;
         format = GL_RGBA;
         type = GL_UNSIGNED_SHORT_5_5_5_1;
+        break;
+    // Core in OpenGL ES 3 and an extension of 2, so the headers may not know the numbers.
+    case PixelFormat::ETC2_RGB:
+    case PixelFormat::ETC2_RGBA:
+    case PixelFormat::ASTC4x4:
+    case PixelFormat::ASTC5x5:
+    case PixelFormat::ASTC6x6:
+    case PixelFormat::ASTC8x8:
+        internalFormat = textureFormat == PixelFormat::ETC2_RGB ? 0x9274 // GL_COMPRESSED_RGB8_ETC2
+            : textureFormat == PixelFormat::ETC2_RGBA           ? 0x9278 // GL_COMPRESSED_RGBA8_ETC2_EAC
+            : textureFormat == PixelFormat::ASTC4x4             ? 0x93B0 // GL_COMPRESSED_RGBA_ASTC_4x4_KHR
+            : textureFormat == PixelFormat::ASTC5x5             ? 0x93B2
+            : textureFormat == PixelFormat::ASTC6x6             ? 0x93B4
+                                                                : 0x93B7;
+        format = 0xFFFFFFFF;
+        type = 0xFFFFFFFF;
+        isCompressed = true;
         break;
 #ifdef GL_ETC1_RGB8_OES
     case PixelFormat::ETC:
@@ -501,49 +507,6 @@ GLenum UtilsGL::toGLFrontFace(Winding winding)
         return GL_CW;
     else
         return GL_CCW;
-}
-
-GLenum UtilsGL::toGLPrimitiveType(PrimitiveType primitiveType)
-{
-    GLenum ret = GL_TRIANGLES;
-    switch (primitiveType)
-    {
-    case PrimitiveType::POINT:
-        ret = GL_POINTS;
-        break;
-    case PrimitiveType::LINE:
-        ret = GL_LINES;
-        break;
-    case PrimitiveType::LINE_STRIP:
-        ret = GL_LINE_STRIP;
-        break;
-    case PrimitiveType::TRIANGLE:
-        ret = GL_TRIANGLES;
-        break;
-    case PrimitiveType::TRIANGLE_STRIP:
-        ret = GL_TRIANGLE_STRIP;
-        break;
-    default:
-        break;
-    }
-    return ret;
-}
-
-GLenum UtilsGL::toGLIndexType(IndexFormat indexType)
-{
-    GLenum ret = GL_BYTE;
-    switch (indexType)
-    {
-    case IndexFormat::U_INT:
-        ret = GL_UNSIGNED_INT;
-        break;
-    case IndexFormat::U_SHORT:
-        ret = GL_UNSIGNED_SHORT;
-        break;
-    default:
-        break;
-    }
-    return ret;
 }
 
 GLenum UtilsGL::toGLCullMode(CullMode mode)

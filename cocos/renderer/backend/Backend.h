@@ -25,8 +25,6 @@
 #pragma once
 
 #include "renderer/backend/RenderPassDescriptor.h"
-#include "renderer/backend/RenderPipeline.h"
-#include "renderer/backend/RenderPipelineDescriptor.h"
 #include "renderer/backend/Device.h"
 #include "renderer/backend/Types.h"
 #include "renderer/backend/CommandBuffer.h"

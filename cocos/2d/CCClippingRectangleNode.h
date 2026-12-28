@@ -28,7 +28,7 @@
 #pragma once
 
 #include "2d/CCNode.h"
-#include "renderer/CCCallbackCommand.h"
+#include "renderer/CCGroupCommand.h"
 
 NS_CC_BEGIN
 
@@ -101,8 +101,7 @@ protected:
 
     bool _oldScissorTest = false;
     
-    CallbackCommand _beforeVisitCmdScissor;
-    CallbackCommand _afterVisitCmdScissor;
+    GroupCommand _groupCommand;
 };
 
 // end of _2d group

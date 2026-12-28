@@ -207,25 +207,24 @@ void GridBase::beforeDraw()
 
     auto renderer = director->getRenderer();
 
-    renderer->addCommand(&_groupCommand);
-    renderer->pushGroup(_groupCommand.getRenderQueueID());
-
-    _beforeDrawCommand.func = [=]() -> void {
+    _groupCommand.setCallbacks([this]() -> void {
+        Director *director = Director::getInstance();
         _directorProjection = director->getProjection();
         set2DProjection();
         Size    size = director->getWinSizeInPixels();
-        renderer->setViewPort(0, 0, (unsigned int)size.width, (unsigned int)size.height);
+        Viewport viewport;
+        viewport.w = (unsigned int)size.width;
+        viewport.h = (unsigned int)size.height;
+        director->getRenderer()->pushRenderTarget(RenderTargetFlag::COLOR, _texture, nullptr, nullptr, viewport);
+    }, [this]() -> void {
+        Director *director = Director::getInstance();
+        director->setProjection(_directorProjection);
+        director->getRenderer()->popRenderTarget();
+    });
 
-        RenderTargetFlag flags = RenderTargetFlag::COLOR;
-        _oldColorAttachment = renderer->getColorAttachment();
-        _oldDepthAttachment = renderer->getDepthAttachment();
-        _oldStencilAttachment = renderer->getStencilAttachment();
-        _oldRenderTargetFlag = renderer->getRenderTargetFlag();
-
-        renderer->setRenderTarget(flags, _texture, nullptr, nullptr);
-    };
-    renderer->addCommand(&_beforeDrawCommand);
-    renderer->clear(ClearFlag::COLOR, _clearColor, 1, 0, 0.0);
+    renderer->addCommand(&_groupCommand);
+    renderer->pushGroup(_groupCommand.getRenderQueueID());
+    renderer->clear(ClearFlag::COLOR, _clearColor, 1, 0, Renderer::FIRST_IN_GROUP);
 }
 
 void GridBase::afterDraw(cocos2d::Node * /*target*/)
@@ -233,14 +232,6 @@ void GridBase::afterDraw(cocos2d::Node * /*target*/)
     // restore projection
     Director *director = Director::getInstance();
     auto renderer = director->getRenderer();
-
-    _afterDrawCommand.func = [=]() -> void {
-        director->setProjection(_directorProjection);
-        const auto& vp = Camera::getDefaultViewport();
-        renderer->setViewPort(vp.x, vp.y, vp.w, vp.h);
-        renderer->setRenderTarget(_oldRenderTargetFlag, _oldColorAttachment, _oldDepthAttachment, _oldStencilAttachment);
-    };
-    renderer->addCommand(&_afterDrawCommand);
 
     renderer->popGroup();
 
@@ -262,6 +253,7 @@ void GridBase::afterDraw(cocos2d::Node * /*target*/)
     _beforeBlitCommand.func = [=]() -> void {
         beforeBlit();
     };
+    _beforeBlitCommand.setNativeCallbacks(false);
     renderer->addCommand(&_beforeBlitCommand);
 
     blit();
@@ -269,6 +261,7 @@ void GridBase::afterDraw(cocos2d::Node * /*target*/)
     _afterBlitCommand.func = [=]() -> void {
         afterBlit();
     };
+    _afterBlitCommand.setNativeCallbacks(false);
     renderer->addCommand(&_afterBlitCommand);
 }
 

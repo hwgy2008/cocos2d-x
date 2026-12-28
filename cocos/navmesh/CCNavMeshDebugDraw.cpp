@@ -57,7 +57,9 @@ NavMeshDebugDraw::NavMeshDebugDraw()
     vertexLayout->setLayout(sizeof(V3F_C4F));
 
     _beforeCommand.func = CC_CALLBACK_0(NavMeshDebugDraw::onBeforeVisitCmd, this);
+    _beforeCommand.setNativeCallbacks(false);
     _afterCommand.func  = CC_CALLBACK_0(NavMeshDebugDraw::onAfterVisitCmd, this);
+    _afterCommand.setNativeCallbacks(false);
 
     _beforeCommand.set3D(true);
     _beforeCommand.setTransparent(true);
@@ -199,6 +201,7 @@ void NavMeshDebugDraw::draw(Renderer* renderer)
 
         initCustomCommand(command);
         command.setBeforeCallback(CC_CALLBACK_0(NavMeshDebugDraw::onBeforeEachCommand, this, iter->depthMask));
+        command.setNativeCallbacks(false);
 
         if (iter->type == backend::PrimitiveType::LINE) {
             command.setLineWidth(iter->size);

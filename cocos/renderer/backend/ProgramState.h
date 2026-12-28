@@ -29,17 +29,23 @@
 #include <unordered_map>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include "SmallVector.h"
 #include "platform/CCPlatformMacros.h"
 #include "base/CCRef.h"
-#include "base/CCEventListenerCustom.h"
 #include "renderer/backend/Types.h"
 #include "renderer/backend/Program.h"
 #include "renderer/backend/VertexLayout.h"
+
+NS_CC_BEGIN
+class Renderer;
+NS_CC_END
 
 CC_BACKEND_BEGIN
 
 class TextureBackend;
 class VertexLayout;
+struct TextureBinding;
 
 /**
  * @addtogroup _backend
@@ -63,16 +69,13 @@ struct TextureInfo
 
     std::vector<uint32_t> slot;
     std::vector<backend::TextureBackend*> textures;
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    int location = -1;
-#endif
 };
 
 /**
  * A program state object can create or reuse a program.
  * Each program state object keep its own unifroms and textures data.
  */
-class ProgramState : public Ref
+class CC_DLL ProgramState : public Ref
 {
 public:
     using UniformCallback = std::function<void(ProgramState*, const UniformLocation &)>;
@@ -162,19 +165,19 @@ public:
      * Get vertex texture informations
      * @return Vertex texture informations. Key is the texture location, Value store the texture informations
      */
-    inline const std::unordered_map<int, TextureInfo>& getVertexTextureInfos() const { return _vertexTextureInfos; }
+    inline const std::unordered_map<int, TextureInfo>& getVertexTextureInfos() const { return getTextureInfos(ShaderStage::VERTEX); }
 
     /**
      * Get fragment texture informations
      * @return Fragment texture informations. Key is the texture location, Value store the texture informations
      */
-    inline const std::unordered_map<int, TextureInfo>& getFragmentTextureInfos() const { return _fragmentTextureInfos; }
+    inline const std::unordered_map<int, TextureInfo>& getFragmentTextureInfos() const { return getTextureInfos(ShaderStage::FRAGMENT); }
 
     /**
      * Get the uniform callback function.
      * @return Uniform callback funciton.
      */
-    inline const std::unordered_map<UniformLocation, UniformCallback, UniformLocation>& getCallbackUniforms() const { return _callbackUniforms; }
+    const std::unordered_map<UniformLocation, UniformCallback, UniformLocation>& getCallbackUniforms() const;
 
     /**
      * Get vertex uniform buffer. The buffer store all the vertex uniform's data.
@@ -252,7 +255,65 @@ public:
     */
     void setParameterAutoBinding(const std::string &uniformName, const std::string &autoBinding);
 
-    inline std::shared_ptr<VertexLayout> getVertexLayout() const { return _vertexLayout; }
+    /**
+     * Same as setUniform() for values that many program states are given, like the projection matrix.
+     * @param contentId A number other than 0 that stands for the values. Nothing is done if they were the last ones written.
+     */
+    void setSharedUniform(const backend::UniformLocation& uniformLocation, const void* data, std::size_t size, uint32_t contentId)
+    {
+        if (_contentId == contentId && _contentLocation == uniformLocation.location[0])
+            return;
+        setUniform(uniformLocation, data, size);
+        _contentId = contentId;
+        _contentLocation = uniformLocation.location[0];
+        _contentSize = static_cast<uint32_t>(size);
+    }
+
+    /**
+     * Tells whether draws can be merged that only differ in their texture: the program is given nothing but the values of
+     * setSharedUniform() and one texture in slot 0.
+     * @return The id of these values, 0 if draws with this program state cannot be merged.
+     */
+    uint32_t getMergeableContentId() const
+    {
+        const bool mergeable = _contentSize == _vertexUniformBufferSize && !_callbackUniforms && _textures.size() == 1 && _textures.begin()->texture && _textures.begin()->slot == 0;
+        return mergeable ? _contentId : 0;
+    }
+    /** Whether draws with the other program state look the same: both have the same program, values and textures. */
+    bool hasSameContent(const ProgramState& other) const;
+
+    /// The texture to merge. Only call it if getMergeableContentId() is not 0.
+    TextureBackend* getMergeableTexture() const { return _textures.begin()->texture; }
+
+    /**
+     * Get the vertex layout. It belongs to this program state alone and can be changed.
+     */
+    const std::shared_ptr<VertexLayout>& getVertexLayout() const;
+
+    /**
+     * Uses a layout together with other program states, which saves every one of them its own.
+     * getVertexLayout() replaces it by a copy.
+     */
+    void shareVertexLayout(const std::shared_ptr<VertexLayout>& layout);
+
+    /// The layout as it is, nullptr if none was set or asked for yet.
+    const VertexLayout* readVertexLayout() const { return _vertexLayout.get(); }
+
+    /// The uniform values and textures as one recorded command needs them. Owned by the packet they were recorded in.
+    struct Snapshot
+    {
+        const void* vertexUniforms = nullptr;
+        const void* fragmentUniforms = nullptr;
+        const TextureBinding* textures = nullptr;
+        uint32_t textureCount = 0;
+        uint32_t vertexUniformBytes = 0;
+        uint32_t fragmentUniformBytes = 0;
+        bool valid = false; ///< False when memory was exhausted.
+    };
+    /**
+     * Copies the current values into the packet being recorded. Drawing repeatedly without changes in between shares one copy.
+     */
+    const Snapshot& record();
 protected:
 
     ProgramState();
@@ -274,32 +335,21 @@ protected:
     void setFragmentUniform(int location, const void* data, std::size_t size);
 
     /**
-     * Set texture.
-     * @param location Specifies the location of texture.
-     * @param slot Specifies slot selector of texture.
-     * @param texture Specifies the texture to set in given location.
-     * @param textureInfo Specifies the texture information to update.
+     * Set the textures of one location.
+     * @param stage Specifies the shader stage the location belongs to.
+     * @param location Specifies the location of the textures.
+     * @param slots Specifies slot selectors of the textures.
+     * @param textures Specifies the textures to set in given location.
+     * @param count Specifies the number of textures, 1 unless the location is an array.
      */
-    void setTexture(int location, uint32_t slot, backend::TextureBackend* texture, std::unordered_map<int, TextureInfo>& textureInfo);
-    
-    /**
-     * Set textures in array.
-     * @param location Specifies the location of texture.
-     * @param slots Specifies slot selector of texture.
-     * @param textures Specifies the texture to set in given location.
-     * @param textureInfo Specifies the texture information to update.
-     */
-    void setTextureArray(int location, const std::vector<uint32_t>& slots, const std::vector<backend::TextureBackend*> textures, std::unordered_map<int, TextureInfo>& textureInfo);
-    
-    /**
-     * Reset uniform informations when EGL context lost
-     */
-    void resetUniforms();
+    void setTexturesInStage(ShaderStage stage, int location, const uint32_t* slots, backend::TextureBackend* const* textures, std::size_t count);
+
+    const std::unordered_map<int, TextureInfo>& getTextureInfos(ShaderStage stage) const;
 
     ///Initialize.
     bool init(Program* program);
+    void allocateUniforms(std::size_t vertexSize, std::size_t fragmentSize);
     
-#ifdef CC_USE_METAL
     /**
      * float3 etc in Metal has both sizeof and alignment same as float4, convert it before fill into uniform buffer
      * @param uniformInfo Specifies the uniform information.
@@ -307,8 +357,9 @@ protected:
      * @param srcSize Specifies the uniform data size.
      * @param uniformBuffer Specifies the uniform buffer to update.
      */
-    void convertAndCopyUniformData(const backend::UniformInfo& uniformInfo, const void* srcData, std::size_t srcSize, void* buffer);
-#endif
+    void convertAndCopyUniformData(const backend::UniformInfo& uniformInfo, const void* srcData, std::size_t srcSize, char* buffer, std::size_t bufferSize);
+    void setUniformInStage(ShaderStage stage, int location, const void* data, std::size_t size);
+    void write(char* buffer, std::size_t bufferSize, std::size_t offset, const void* data, std::size_t size);
     /**
     * Applies the specified custom auto-binding.
     *
@@ -318,23 +369,44 @@ protected:
     void applyAutoBinding(const std::string &, const std::string &);
 
     backend::Program*                                       _program = nullptr;
-    std::unordered_map<UniformLocation, UniformCallback, UniformLocation>   _callbackUniforms;
-    char* _vertexUniformBuffer = nullptr;
-    char* _fragmentUniformBuffer = nullptr;
+    // Nearly every node owns a program state, so everything only few of them need is allocated on demand.
+    using CallbackUniforms = std::unordered_map<UniformLocation, UniformCallback, UniformLocation>;
+    std::unique_ptr<CallbackUniforms> _callbackUniforms;
+    // Big enough for the built-in programs of sprites and labels.
+    static constexpr std::size_t INLINE_UNIFORM_BYTES = 80;
+    char _inlineUniforms[INLINE_UNIFORM_BYTES];
+    char* _vertexUniformBuffer = nullptr; ///< Points to _inlineUniforms if they fit in there.
+    char* _fragmentUniformBuffer = nullptr; ///< Points into the allocation of _vertexUniformBuffer.
     std::size_t _vertexUniformBufferSize = 0;
     std::size_t _fragmentUniformBufferSize = 0;
+    bool _separateStages = false; ///< See Program::hasSeparateStages().
+    uint32_t _contentId = 0; ///< Id of the last values written if they came from setSharedUniform(), otherwise 0.
+    int _contentLocation = -1;
+    uint32_t _contentSize = 0;
 
-    std::unordered_map<int, TextureInfo>                    _vertexTextureInfos;
-    std::unordered_map<int, TextureInfo>                    _fragmentTextureInfos;
+    struct BoundTexture
+    {
+        backend::TextureBackend* texture; ///< Retained, may be nullptr.
+        int location;
+        uint32_t slot;
+        uint16_t element;
+        uint16_t elementCount;
+        ShaderStage stage;
+    };
+    SmallVector<BoundTexture, 2> _textures; ///< The second one is the alpha texture of ETC1.
+    mutable std::unique_ptr<std::unordered_map<int, TextureInfo>> _textureInfos[2]; ///< Views of _textures by stage, made when they are asked for.
 
-    std::unordered_map<std::string, std::string>            _autoBindings;
+    std::unique_ptr<std::unordered_map<std::string, std::string>> _autoBindings;
 
     static std::vector<AutoBindingResolver*>                _customAutoBindingResolvers;
-    std::shared_ptr<VertexLayout> _vertexLayout = std::make_shared<VertexLayout>();
+    mutable std::shared_ptr<VertexLayout> _vertexLayout;
+    mutable bool _vertexLayoutShared = false;
 
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener = nullptr;
-#endif
+    friend class cocos2d::Renderer;
+    uint32_t _queueSerial = 0; ///< The filling of the render queues it was last kept for, see Renderer::keepUntilRendered().
+
+    Snapshot _snapshot;
+    uint64_t _snapshotPacket = 0; ///< Serial of the packet _snapshot belongs to, 0 when a value changed since.
 };
 
 //end of _backend group

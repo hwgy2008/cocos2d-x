@@ -25,6 +25,9 @@ THE SOFTWARE.
 ****************************************************************************/
 
 #include "platform/desktop/CCGLViewImpl-desktop.h"
+#include "renderer/backend/Device.h"
+#include "renderer/backend/SurfaceHost.h"
+#include "renderer/backend/thread/FrameScheduler.h"
 
 #include <cmath>
 #include <unordered_map>
@@ -44,10 +47,43 @@ THE SOFTWARE.
 #endif /* CC_ICON_SET_SUPPORT */
 
 #include "renderer/CCRenderer.h"
+#ifdef CC_USE_VULKAN
+#include "renderer/backend/vulkan/VKContext.h"
+#endif
 
 NS_CC_BEGIN
 
 GLViewImpl* GLFWEventHandler::_view = nullptr;
+
+static bool s_isWaiting = false;
+static std::vector<std::function<void()>> s_delayedEvents;
+
+bool GLFWEventHandler::delay(const std::function<void()>& event)
+{
+    if (s_isWaiting)
+        s_delayedEvents.push_back(event);
+    return s_isWaiting;
+}
+
+void GLFWEventHandler::deliverDelayedEvents()
+{
+    const auto events = std::move(s_delayedEvents);
+    s_delayedEvents.clear();
+    for (const auto& event : events)
+        event();
+}
+
+void GLFWEventHandler::receiveUrgentMessages()
+{
+#if (CC_TARGET_PLATFORM == CC_PLATFORM_WIN32)
+    // To show a frame or to replace the images of the window, a driver can send messages to it and wait for the answer. Only
+    // those are handled here, everything else stays in the queue.
+    s_isWaiting = true;
+    MSG message;
+    PeekMessage(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    s_isWaiting = false;
+#endif
+}
 
 const std::string GLViewImpl::EVENT_WINDOW_RESIZED = "glview_window_resized";
 const std::string GLViewImpl::EVENT_WINDOW_FOCUSED = "glview_window_focused";
@@ -229,6 +265,10 @@ GLViewImpl::~GLViewImpl()
 {
     CCLOGINFO("deallocing GLViewImpl: %p", this);
     GLFWEventHandler::setGLViewImpl(nullptr);
+    _surfaceHost.reset();
+#ifdef CC_USE_VULKAN
+    backend::VKContext::setActive(nullptr); // The next view can choose again.
+#endif
     glfwTerminate();
 }
 
@@ -305,7 +345,9 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
     int neededWidth = (int)(rect.size.width * _frameZoomFactor);
     int neededHeight = (int)(rect.size.height * _frameZoomFactor);
 
-    _mainWindow = glfwCreateWindow(neededWidth, neededHeight, _viewName.c_str(), _monitor, nullptr);
+    const bool usesVulkan = createVulkanWindow(neededWidth, neededHeight);
+    if (!usesVulkan)
+        _mainWindow = glfwCreateWindow(neededWidth, neededHeight, _viewName.c_str(), _monitor, nullptr);
 
     if (_mainWindow == nullptr)
     {
@@ -341,7 +383,8 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
         rect.size.height = realH / _frameZoomFactor;
     }
 
-    glfwMakeContextCurrent(_mainWindow);
+    if (!usesVulkan)
+        glfwMakeContextCurrent(_mainWindow);
 
     glfwSetMouseButtonCallback(_mainWindow, GLFWEventHandler::onGLFWMouseCallBack);
     glfwSetCursorPosCallback(_mainWindow, GLFWEventHandler::onGLFWMouseMoveCallBack);
@@ -357,7 +400,9 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
     setFrameSize(rect.size.width, rect.size.height);
 
 #if (CC_TARGET_PLATFORM != CC_PLATFORM_MAC)
-    
+    if (usesVulkan)
+        return true;
+
     // check OpenGL version at first
     const GLubyte* glVersion = glGetString(GL_VERSION);
 
@@ -375,6 +420,16 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
 
     // Enable point size by default.
     glEnable(GL_VERTEX_PROGRAM_POINT_SIZE);
+    // What OpenGL ES, Metal and Vulkan always do. Without it gl_PointCoord is undefined.
+    glEnable(GL_POINT_SPRITE);
+    // The same for cube maps: no visible seams between their faces.
+    if (GLEW_VERSION_3_2 || GLEW_ARB_seamless_cube_map)
+        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    // And attributes nobody provides. Drivers can share them with those of old OpenGL, whose normals and colors are others.
+    GLint attributeCount = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &attributeCount);
+    for (GLint i = 1; i < attributeCount; ++i)
+        glVertexAttrib4f(i, 0.0f, 0.0f, 0.0f, 1.0f);
     
     if(_glContextAttrs.multisamplingCount > 0)
         glEnable(GL_MULTISAMPLE);
@@ -384,6 +439,71 @@ bool GLViewImpl::initWithRect(const std::string& viewName, Rect rect, float fram
 //
 #endif
     return true;
+}
+
+#ifdef CC_USE_VULKAN
+namespace {
+
+class DesktopVulkanWindow final : public backend::VKWindow
+{
+public:
+    using VKWindow::VKWindow;
+    void onLongWait() override { GLFWEventHandler::receiveUrgentMessages(); }
+};
+
+} // namespace
+#endif
+
+bool GLViewImpl::createVulkanWindow(int width, int height)
+{
+#ifdef CC_USE_VULKAN
+    if (Renderer::getPreferredRenderBackend() != RenderBackend::VULKAN)
+        return false;
+    std::string problem;
+    auto context = backend::VKContext::create(problem);
+    if (context)
+    {
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        _mainWindow = glfwCreateWindow(width, height, _viewName.c_str(), _monitor, nullptr);
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+        if (!_mainWindow)
+            problem = "the window could not be created: " + _glfwError;
+        else if (context->supportsWindow(getWin32Window(), problem))
+        {
+            _surfaceHost.reset(new DesktopVulkanWindow(getWin32Window(), _glContextAttrs.multisamplingCount));
+            if (getSurfaceHost())
+            {
+                backend::VKContext::setActive(std::move(context));
+                return true;
+            }
+            problem = "this GLView does not provide a SurfaceHost"; // It shows the frames itself, which only works with OpenGL.
+        }
+        _surfaceHost.reset();
+        if (_mainWindow)
+            glfwDestroyWindow(_mainWindow);
+        _mainWindow = nullptr;
+    }
+    // Not a debug message only: players' logs have to show which API was used and why.
+    log("cocos2d: OpenGL is used instead of Vulkan: %s", problem.c_str());
+#endif
+    return false;
+}
+
+void GLViewImpl::setSwapInterval(int interval)
+{
+#ifdef CC_USE_VULKAN
+    if (backend::VKContext::active())
+    {
+        static_cast<backend::VKWindow*>(_surfaceHost.get())->setSwapInterval(interval);
+        return;
+    }
+#endif
+    // It belongs to the context, which can only be used on the thread that has it.
+    auto device = backend::Device::getExistingInstance();
+    if (device && device->scheduler().isThreaded())
+        device->scheduler().runOnExecutor([interval] { glfwSwapInterval(interval); });
+    else
+        glfwSwapInterval(interval);
 }
 
 bool GLViewImpl::initWithFullScreen(const std::string& viewName)
@@ -429,9 +549,41 @@ void GLViewImpl::end()
     release();
 }
 
+namespace {
+
+class DesktopSurfaceHost final : public backend::SurfaceHost
+{
+public:
+    DesktopSurfaceHost(GLViewImpl& view, GLFWwindow* window) : _view(view), _window(window) {}
+    bool attachToThread() override
+    {
+        glfwMakeContextCurrent(_window);
+        return glfwGetCurrentContext() == _window;
+    }
+    void detachFromThread() override { glfwMakeContextCurrent(nullptr); }
+    bool present() override
+    {
+        _view.swapBuffers();
+        return true;
+    }
+    void onLongWait() override { GLFWEventHandler::receiveUrgentMessages(); }
+
+private:
+    GLViewImpl& _view;
+    GLFWwindow* _window;
+};
+
+} // namespace
+
+backend::SurfaceHost* GLViewImpl::getSurfaceHost()
+{
+    if (!_surfaceHost && _mainWindow) _surfaceHost.reset(new DesktopSurfaceHost(*this, _mainWindow)); // Vulkan has set another one.
+    return _surfaceHost.get();
+}
+
 void GLViewImpl::swapBuffers()
 {
-    if(_mainWindow)
+    if(_mainWindow && glfwGetCurrentContext())
         glfwSwapBuffers(_mainWindow);
 }
 
@@ -445,6 +597,7 @@ bool GLViewImpl::windowShouldClose()
 
 void GLViewImpl::pollEvents()
 {
+    GLFWEventHandler::deliverDelayedEvents();
     glfwPollEvents();
 }
 

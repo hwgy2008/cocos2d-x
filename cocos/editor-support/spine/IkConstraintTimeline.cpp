@@ -140,7 +140,7 @@ void IkConstraintTimeline::apply(Skeleton &skeleton, float lastTime, float time,
 			constraint._compress = constraint._data._compress;
 			constraint._stretch = constraint._data._stretch;
 		} else {
-			constraint._bendDirection = (int) _frames[_frames.size() + PREV_BEND_DIRECTION];
+			constraint._bendDirection = (int) _frames[frame + PREV_BEND_DIRECTION];
 			constraint._compress = _frames[frame + PREV_COMPRESS] != 0;
 			constraint._stretch = _frames[frame + PREV_STRETCH] != 0;
 		}

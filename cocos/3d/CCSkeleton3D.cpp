@@ -66,6 +66,16 @@ void Bone3D::setWorldMatDirty(bool dirty)
 }
 
 //update own world matrix and children's
+void Bone3D::refreshWorldMat()
+{
+    // Parents come first, so the matrix of the parent is up to date.
+    _worldDirty = true;
+    getWorldMat();
+    for (auto child : _children) {
+        child->refreshWorldMat();
+    }
+}
+
 void Bone3D::updateWorldMat()
 {
     getWorldMat();
@@ -236,9 +246,17 @@ void Bone3D::updateLocalMat()
             }
         }
         
-        Mat4::createTranslation(translate, &_local);
-        _local.rotate(quat);
-        _local.scale(scale);
+        // translation * rotation * scale
+        Mat4::createRotation(quat, &_local);
+        for (int i = 0; i < 3; ++i)
+        {
+            _local.m[i] *= scale.x;
+            _local.m[4 + i] *= scale.y;
+            _local.m[8 + i] *= scale.z;
+        }
+        _local.m[12] = translate.x;
+        _local.m[13] = translate.y;
+        _local.m[14] = translate.z;
         
         _blendStates.clear();
     }
@@ -316,8 +334,7 @@ int Skeleton3D::getBoneIndex(Bone3D* bone) const
 void Skeleton3D::updateBoneMatrix()
 {
     for (const auto& it : _rootBones) {
-        it->setWorldMatDirty(true);
-        it->updateWorldMat();
+        it->refreshWorldMat();
     }
 }
 

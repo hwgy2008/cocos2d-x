@@ -44,12 +44,19 @@ NS_CC_BEGIN
 
 AtlasNode::AtlasNode()
 {
-    auto& pipelineDescriptor = _quadCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
-    _mvpMatrixLocation = pipelineDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    _textureLocation = pipelineDescriptor.programState->getUniformLocation("u_texture");
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    AtlasNode::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+}
+
+void AtlasNode::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _quadCommand.setProgramState(_programState);
+    _mvpMatrixLocation = _programState->getUniformLocation("u_MVPMatrix");
+    _textureLocation = _programState->getUniformLocation("u_texture");
   
     auto vertexLayout = _programState->getVertexLayout();
   //a_position
@@ -159,7 +166,7 @@ void AtlasNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
     programState->setTexture(_textureLocation, 0, _textureAtlas->getTexture()->getBackendTexture());
     
     const auto& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-    programState->setUniform(_mvpMatrixLocation, projectionMat.m, sizeof(projectionMat.m));
+    programState->setSharedUniform(_mvpMatrixLocation, projectionMat.m, sizeof(projectionMat.m), Director::getInstance()->getProjectionId());
     
     _quadCommand.init(_globalZOrder, _textureAtlas->getTexture(), _blendFunc, _textureAtlas->getQuads(), _quadsToDraw, transform, flags);
     renderer->addCommand(&_quadCommand);

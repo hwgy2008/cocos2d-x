@@ -191,6 +191,8 @@ protected:
     
     /// helper that reorder a child
     void insertProtectedChild(Node* child, int z);
+    /// Protected children are parts of this node and always follow its color and opacity. Call after changing a child's own.
+    void updateProtectedChildColor(Node* child);
     
     Vector<Node*> _protectedChildren;        ///< array of children nodes
     bool _reorderProtectedChildDirty;

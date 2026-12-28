@@ -32,9 +32,13 @@ THE SOFTWARE.
 #include <stack>
 #include <cctype>
 #include <list>
+#include <algorithm>
+#include <atomic>
+#include <memory>
 
 #include "renderer/CCTexture2D.h"
 #include "base/ccMacros.h"
+#include "base/CCRefPtr.h"
 #include "base/ccUTF8.h"
 #include "base/CCDirector.h"
 #include "base/CCScheduler.h"
@@ -64,9 +68,6 @@ std::string TextureCache::getETC1AlphaFileSuffix()
 }
 
 TextureCache::TextureCache()
-: _loadingThread(nullptr)
-, _needQuit(false)
-, _asyncRefCount(0)
 {
 }
 
@@ -74,10 +75,10 @@ TextureCache::~TextureCache()
 {
     CCLOGINFO("deallocing TextureCache: %p", this);
 
+    waitForQuit();
+
     for (auto& texture : _textures)
         texture.second->release();
-
-    CC_SAFE_DELETE(_loadingThread);
 }
 
 std::string TextureCache::getDescription() const
@@ -93,7 +94,9 @@ public:
       const std::string& key )
       : filename(fn), callback(f),callbackKey( key ),
         pixelFormat(Texture2D::getDefaultAlphaPixelFormat()),
-        loadSuccess(false)
+        loadSuccess(false),
+        isRepeated(false),
+        isLoaded(false)
     {}
 
     std::string filename;
@@ -103,34 +106,40 @@ public:
     Image imageAlpha;
     backend::PixelFormat pixelFormat;
     bool loadSuccess;
+    bool isRepeated;            // An earlier request loads the same file.
+    std::atomic<bool> isLoaded; // The loading thread does not use this object any more.
+    RefPtr<Texture2D> texture;  // While a big image is uploaded in several frames. If repeated: what the earlier request loaded.
+    AsyncStruct* repetition = nullptr; // The next request for the same file, which is later in the queue.
+    int uploadedRows = 0;
+
+    size_t getLoadedBytes() { return (image.getData() ? image.getDataLen() : 0) + (imageAlpha.getData() ? imageAlpha.getDataLen() : 0); }
 };
 
 /**
  The addImageAsync logic follow the steps:
- - find the image has been add or not, if not add an AsyncStruct to _requestQueue  (GL thread)
- - get AsyncStruct from _requestQueue, load res and fill image data to AsyncStruct.image, then add AsyncStruct to _responseQueue (Load thread)
- - on schedule callback, get AsyncStruct from _responseQueue, convert image to texture, then delete AsyncStruct (GL thread)
+ - find the image has been add or not, if not add an AsyncStruct to _asyncStructQueue and _requestQueue  (GL thread)
+ - get AsyncStruct from _requestQueue, load res and fill image data to AsyncStruct.image, then set AsyncStruct.isLoaded (Load threads)
+ - on schedule callback, take the loaded AsyncStructs from the front of _asyncStructQueue, convert image to texture, then delete AsyncStruct (GL thread)
 
  the Critical Area include these members:
- - _requestQueue: locked by _requestMutex
- - _responseQueue: locked by _responseMutex
+ - _requestQueue, _loadedBytes, _needQuit: locked by _requestMutex
+ - an AsyncStruct belongs to a load thread from the moment it leaves _requestQueue until isLoaded is set. Only callback
+   is for the GL thread all the time.
 
  the object's life time:
  - AsyncStruct: construct and destruct in GL thread
  - image data: new in Load thread, delete in GL thread(by Image instance)
 
  Note:
- - all AsyncStruct referenced in _asyncStructQueue, for unbind function use.
+ - all AsyncStruct referenced in _asyncStructQueue, for unbind function use. Its order is that of the requests, so the
+   callbacks come in this order no matter which image was loaded first.
 
  How to deal add image many times?
- - At first, this situation is abnormal, we only ensure the logic is correct.
  - If the image has been loaded, the after load image call will return immediately.
- - If the image request is in queue already, there will be more than one request in queue,
- - In addImageAsyncCallback, will deduplicate the request to ensure only create one texture.
+ - If the image request is in queue already, the later ones wait for it and use its texture.
 
  Does process all response in addImageAsyncCallback consume more time?
- - Convert image to texture faster than load image from disk, so this isn't a
- problem.
+ - Not all of them: after a certain amount of data the others wait for the next frame.
 
  Call unbindImageAsync(path) to prevent the call to the callback when the
  texture is loaded.
@@ -140,38 +149,6 @@ void TextureCache::addImageAsync(const std::string &path, const std::function<vo
     addImageAsync( path, callback, path );
 }
 
-/**
- The addImageAsync logic follow the steps:
- - find the image has been add or not, if not add an AsyncStruct to _requestQueue  (GL thread)
- - get AsyncStruct from _requestQueue, load res and fill image data to AsyncStruct.image, then add AsyncStruct to _responseQueue (Load thread)
- - on schedule callback, get AsyncStruct from _responseQueue, convert image to texture, then delete AsyncStruct (GL thread)
- 
- the Critical Area include these members:
- - _requestQueue: locked by _requestMutex
- - _responseQueue: locked by _responseMutex
- 
- the object's life time:
- - AsyncStruct: construct and destruct in GL thread
- - image data: new in Load thread, delete in GL thread(by Image instance)
- 
- Note:
- - all AsyncStruct referenced in _asyncStructQueue, for unbind function use.
- 
- How to deal add image many times?
- - At first, this situation is abnormal, we only ensure the logic is correct.
- - If the image has been loaded, the after load image call will return immediately.
- - If the image request is in queue already, there will be more than one request in queue,
- - In addImageAsyncCallback, will deduplicate the request to ensure only create one texture.
- 
- Does process all response in addImageAsyncCallback consume more time?
- - Convert image to texture faster than load image from disk, so this isn't a
- problem.
-
- The callbackKey allows to unbind the callback in cases where the loading of
- path is requested by several sources simultaneously. Each source can then
- unbind the callback independently as needed whilst a call to
- unbindImageAsync(path) would be ambiguous.
- */
 void TextureCache::addImageAsync(const std::string &path, const std::function<void(Texture2D*)>& callback, const std::string& callbackKey)
 {
     Texture2D *texture = nullptr;
@@ -195,28 +172,43 @@ void TextureCache::addImageAsync(const std::string &path, const std::function<vo
     }
 
     // lazy init
-    if (_loadingThread == nullptr)
+    if (_loadingThreads.empty())
     {
-        // create a new thread to load images
+        // Decoding takes much longer than reading. The threads of the game and of the renderer need their cores, too.
+        static const unsigned int MAX_LOADING_THREADS = 3;
+        const auto cores = std::thread::hardware_concurrency();
+        const auto threadCount = std::min(MAX_LOADING_THREADS, cores > 3 ? cores - 2 : 1);
         _needQuit = false;
-        _loadingThread = new (std::nothrow) std::thread(&TextureCache::loadImage, this);
+        for (unsigned int i = 0; i < threadCount; ++i)
+            _loadingThreads.emplace_back(&TextureCache::loadImage, this);
     }
 
-    if (0 == _asyncRefCount)
+    if (_asyncStructQueue.empty())
     {
         Director::getInstance()->getScheduler()->schedule(CC_SCHEDULE_SELECTOR(TextureCache::addImageAsyncCallBack), this, 0, false);
     }
 
-    ++_asyncRefCount;
-
     // generate async struct
     AsyncStruct *data =
       new (std::nothrow) AsyncStruct(fullpath, callback, callbackKey);
-    
+    const auto earlier = std::find_if(_asyncStructQueue.rbegin(), _asyncStructQueue.rend(), [data](const AsyncStruct* other) { return other->pixelFormat == data->pixelFormat && other->filename == data->filename; });
+    if (earlier != _asyncStructQueue.rend())
+    {
+        data->isRepeated = true;
+        (*earlier)->repetition = data;
+    }
+
     // add async struct into queue
     _asyncStructQueue.push_back(data);
-    std::unique_lock<std::mutex> ul(_requestMutex);
-    _requestQueue.push_back(data);
+    if (data->isRepeated)
+    {
+        data->isLoaded = true;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> ul(_requestMutex);
+        _requestQueue.push_back(data);
+    }
     _sleepCondition.notify_one();
 }
 
@@ -251,32 +243,27 @@ void TextureCache::unbindAllImageAsync()
 
 void TextureCache::loadImage()
 {
-    AsyncStruct *asyncStruct = nullptr;
-    while (!_needQuit)
+    // More would only fill the memory: the images are made textures one after the other.
+    static const size_t MAX_LOADED_BYTES = 64 * 1024 * 1024;
+    while (true)
     {
-        std::unique_lock<std::mutex> ul(_requestMutex);
-        // pop an AsyncStruct from request queue
-        if (_requestQueue.empty())
+        AsyncStruct *asyncStruct = nullptr;
         {
-            asyncStruct = nullptr;
-        }
-        else
-        {
+            // The oldest request was taken before all others, so waiting for space never blocks what is waited for.
+            std::unique_lock<std::mutex> ul(_requestMutex);
+            _sleepCondition.wait(ul, [this] { return _needQuit || (!_requestQueue.empty() && _loadedBytes < MAX_LOADED_BYTES); });
+            if (_needQuit)
+                return;
             asyncStruct = _requestQueue.front();
             _requestQueue.pop_front();
         }
 
-        if (nullptr == asyncStruct) {
-            if (_needQuit) {
-                break;
-            }
-            _sleepCondition.wait(ul);
-            continue;
-        }
-        ul.unlock();
-
         // load image
         asyncStruct->loadSuccess = asyncStruct->image.initWithImageFileThreadSafe(asyncStruct->filename);
+
+        // The pixels of a nine patch are looked at as they are in the file.
+        if (asyncStruct->loadSuccess && !NinePatchImageParser::isNinePatchImage(asyncStruct->filename))
+            asyncStruct->image.convertToFormat(Texture2D::getUploadFormat(asyncStruct->image.getPixelFormat(), asyncStruct->pixelFormat));
 
         // ETC1 ALPHA supports.
         if (asyncStruct->loadSuccess && asyncStruct->image.getFileType() == Image::Format::ETC && !s_etc1AlphaFileSuffix.empty())
@@ -285,45 +272,83 @@ void TextureCache::loadImage()
             if (FileUtils::getInstance()->isFileExist(alphaFile))
                 asyncStruct->imageAlpha.initWithImageFileThreadSafe(alphaFile);
         }
-        // push the asyncStruct to response queue
-        _responseMutex.lock();
-        _responseQueue.push_back(asyncStruct);
-        _responseMutex.unlock();
+
+        {
+            std::lock_guard<std::mutex> ul(_requestMutex);
+            _loadedBytes += asyncStruct->getLoadedBytes();
+        }
+        asyncStruct->isLoaded.store(true, std::memory_order_release);
     }
+}
+
+bool TextureCache::uploadImage(AsyncStruct* asyncStruct, size_t maxBytes)
+{
+    auto image = &asyncStruct->image;
+    if (!asyncStruct->loadSuccess || asyncStruct->isRepeated || _textures.find(asyncStruct->filename) != _textures.end())
+        return true;
+
+    if (!asyncStruct->texture)
+    {
+        image->shareData();
+        if (static_cast<size_t>(image->getDataLen()) <= maxBytes)
+            return true;
+        auto texture = new (std::nothrow) Texture2D();
+        if (texture->beginWithImage(image, asyncStruct->pixelFormat))
+            asyncStruct->texture = texture;
+        texture->release();
+        if (!asyncStruct->texture)
+            return true;
+    }
+    else if (!asyncStruct->texture->getBackendTexture()->hasContent())
+    {
+        // The graphics context was lost in the middle.
+        asyncStruct->texture->beginWithImage(image, asyncStruct->pixelFormat);
+        asyncStruct->uploadedRows = 0;
+    }
+
+    const int height = image->getHeight();
+    const int rows = std::min(height - asyncStruct->uploadedRows, std::max(1, static_cast<int>(maxBytes / (image->getDataLen() / height))));
+    asyncStruct->texture->updateRows(image, asyncStruct->uploadedRows, rows);
+    asyncStruct->uploadedRows += rows;
+    return asyncStruct->uploadedRows == height;
 }
 
 void TextureCache::addImageAsyncCallBack(float /*dt*/)
 {
-    Texture2D *texture = nullptr;
-    AsyncStruct *asyncStruct = nullptr;
-    while (true)
+    // Uploading an image of 2048 x 2048 pixels takes a good part of a frame. While only one is loaded now and then, it is
+    // spread over some frames. If many wait, as on a loading screen, it is more important that they are soon done.
+    static const size_t MIN_BYTES_PER_FRAME = 4 * 1024 * 1024, MAX_BYTES_PER_FRAME = 16 * 1024 * 1024;
+    size_t maxBytes = 0, bytes = 0;
     {
-        // pop an AsyncStruct from response queue
-        _responseMutex.lock();
-        if (_responseQueue.empty())
-        {
-            asyncStruct = nullptr;
-        }
-        else
-        {
-            asyncStruct = _responseQueue.front();
-            _responseQueue.pop_front();
-
-            // the asyncStruct's sequence order in _asyncStructQueue must equal to the order in _responseQueue
-            CC_ASSERT(asyncStruct == _asyncStructQueue.front());
-            _asyncStructQueue.pop_front();
-        }
-        _responseMutex.unlock();
-
-        if (nullptr == asyncStruct) {
+        std::lock_guard<std::mutex> ul(_requestMutex);
+        maxBytes = std::max(MIN_BYTES_PER_FRAME, std::min(_loadedBytes / 4, MAX_BYTES_PER_FRAME));
+    }
+    while (bytes < maxBytes && !_asyncStructQueue.empty() && _asyncStructQueue.front()->isLoaded.load(std::memory_order_acquire))
+    {
+        if (!uploadImage(_asyncStructQueue.front(), maxBytes - bytes))
             break;
-        }
+
+        Texture2D *texture = nullptr;
+        std::unique_ptr<AsyncStruct> asyncStruct(_asyncStructQueue.front());
+        _asyncStructQueue.pop_front();
+        const auto loadedBytes = asyncStruct->getLoadedBytes();
+        bytes += loadedBytes;
 
         // check the image has been convert to texture or not
         auto it = _textures.find(asyncStruct->filename);
         if (it != _textures.end())
         {
             texture = it->second;
+        }
+        else if (asyncStruct->isRepeated)
+        {
+            // It was removed from the cache meanwhile. Without a texture the earlier request could not load it.
+            texture = asyncStruct->texture;
+            if (texture)
+            {
+                _textures.emplace(asyncStruct->filename, texture);
+                texture->retain();
+            }
         }
         else
         {
@@ -332,9 +357,17 @@ void TextureCache::addImageAsyncCallBack(float /*dt*/)
             {
                 Image* image = &(asyncStruct->image);
                 // generate texture in render thread
-                texture = new (std::nothrow) Texture2D();
-
-                texture->initWithImage(image, asyncStruct->pixelFormat);
+                texture = asyncStruct->texture;
+                if (texture)
+                {
+                    texture->retain();
+                }
+                else
+                {
+                    texture = new (std::nothrow) Texture2D();
+                    image->shareData();
+                    texture->initWithImage(image, asyncStruct->pixelFormat);
+                }
                 //parse 9-patch info
                 this->parseNinePatchImage(image, texture, asyncStruct->filename);
 #if CC_ENABLE_CACHE_TEXTURE_DATA
@@ -348,6 +381,7 @@ void TextureCache::addImageAsyncCallBack(float /*dt*/)
                 texture->autorelease();
                 // ETC1 ALPHA supports.
                 if (asyncStruct->imageAlpha.getFileType() == Image::Format::ETC) {
+                    asyncStruct->imageAlpha.shareData();
                     auto alphaTexture = new(std::nothrow) Texture2D();
                     if(alphaTexture != nullptr && alphaTexture->initWithImage(&asyncStruct->imageAlpha, asyncStruct->pixelFormat)) {
                         texture->setAlphaTexture(alphaTexture);
@@ -361,18 +395,28 @@ void TextureCache::addImageAsyncCallBack(float /*dt*/)
             }
         }
 
+        // The next request for this file may only be answered in a later frame, when the cache does not have it any more.
+        if (asyncStruct->repetition)
+            asyncStruct->repetition->texture = texture;
+
+        // The texture has the pixels now.
+        if (loadedBytes)
+        {
+            {
+                std::lock_guard<std::mutex> ul(_requestMutex);
+                _loadedBytes -= loadedBytes;
+            }
+            _sleepCondition.notify_all();
+        }
+
         // call callback function
         if (asyncStruct->callback)
         {
             (asyncStruct->callback)(texture);
         }
-
-        // release the asyncStruct
-        delete asyncStruct;
-        --_asyncRefCount;
     }
 
-    if (0 == _asyncRefCount)
+    if (_asyncStructQueue.empty())
     {
         Director::getInstance()->getScheduler()->unschedule(CC_SCHEDULE_SELECTOR(TextureCache::addImageAsyncCallBack), this);
     }
@@ -405,6 +449,7 @@ Texture2D * TextureCache::addImage(const std::string &path)
 
             bool bRet = image->initWithImageFile(fullpath);
             CC_BREAK_IF(!bRet);
+            image->shareData();
 
             texture = new (std::nothrow) Texture2D();
 
@@ -424,6 +469,7 @@ Texture2D * TextureCache::addImage(const std::string &path)
                     Image alphaImage;
                     if (alphaImage.initWithImageFile(alphaFullPath))
                     {
+                        alphaImage.shareData();
                         Texture2D *pAlphaTexture = new(std::nothrow) Texture2D;
                         if(pAlphaTexture != nullptr && pAlphaTexture->initWithImage(&alphaImage)) {
                             texture->setAlphaTexture(pAlphaTexture);
@@ -534,6 +580,7 @@ bool TextureCache::reloadTexture(const std::string& fileName)
             bool bRet = image->initWithImageFile(fullpath);
             CC_BREAK_IF(!bRet);
 
+            image->shareData();
             ret = texture->initWithImage(image);
         } while (0);
     }
@@ -557,7 +604,7 @@ void TextureCache::removeUnusedTextures()
 {
     for (auto it = _textures.cbegin(); it != _textures.cend(); /* nothing */) {
         Texture2D *tex = it->second;
-        if (tex->getReferenceCount() == 1) {
+        if (tex->getReferenceCount() == 1 && !tex->isBackendTextureInUse()) {
             CCLOG("cocos2d: TextureCache: removing unused texture: %s", it->first.c_str());
 
             tex->release();
@@ -634,12 +681,21 @@ std::string TextureCache::getTextureFilePath(cocos2d::Texture2D* texture) const
 
 void TextureCache::waitForQuit()
 {
-    // notify sub thread to quick
-    std::unique_lock<std::mutex> ul(_requestMutex);
-    _needQuit = true;
-    _sleepCondition.notify_one();
-    ul.unlock();
-    if (_loadingThread) _loadingThread->join();
+    // notify sub threads to quick
+    {
+        std::lock_guard<std::mutex> ul(_requestMutex);
+        _needQuit = true;
+        _requestQueue.clear();
+    }
+    _sleepCondition.notify_all();
+    for (auto& thread : _loadingThreads)
+        thread.join();
+    _loadingThreads.clear();
+
+    for (auto asyncStruct : _asyncStructQueue)
+        delete asyncStruct;
+    _asyncStructQueue.clear();
+    _loadedBytes = 0;
 }
 
 std::string TextureCache::getCachedTextureInfo() const
@@ -699,9 +755,10 @@ void TextureCache::renameTextureWithKey(const std::string& srcName, const std::s
             bool ret = image->initWithImageFile(dstName);
             if (ret)
             {
+                image->shareData();
                 tex->initWithImage(image);
-                _textures.emplace(fullpath, tex);
                 _textures.erase(it);
+                _textures.emplace(fullpath, tex);
             }
             CC_SAFE_DELETE(image);
         }
@@ -711,6 +768,7 @@ void TextureCache::renameTextureWithKey(const std::string& srcName, const std::s
 #if CC_ENABLE_CACHE_TEXTURE_DATA
 
 std::list<VolatileTexture*> VolatileTextureMgr::_textures;
+std::unordered_map<Texture2D*, std::list<VolatileTexture*>::iterator> VolatileTextureMgr::_positions;
 bool VolatileTextureMgr::_isReloading = false;
 
 VolatileTexture::VolatileTexture(Texture2D *t)
@@ -750,30 +808,55 @@ void VolatileTextureMgr::addImage(Texture2D *tt, Image *image)
     
     VolatileTexture *vt = findVolotileTexture(tt);
     image->retain();
+    CC_SAFE_RELEASE(vt->_uiImage);
     vt->_uiImage = image;
     vt->_cashedImageType = VolatileTexture::kImage;
     vt->_pixelFormat = tt->getPixelFormat();
 }
 
+void VolatileTextureMgr::saveRenderTarget(Texture2D* texture)
+{
+    auto backendTexture = texture ? texture->getBackendTexture() : nullptr;
+    if (!backendTexture || backendTexture->getTextureFormat() != backend::PixelFormat::RGBA8888) // others cannot be read
+        return;
+    texture->retain();
+    backendTexture->getSharedBytes(0, 0, texture->getPixelsWide(), texture->getPixelsHigh(), false, [texture](const std::shared_ptr<void>& pixels, std::size_t width, std::size_t height) {
+        auto image = new (std::nothrow) Image();
+        if (image && image->initWithSharedPixels(pixels, (int)width, (int)height, texture->hasPremultipliedAlpha()))
+            addImage(texture, image);
+        else
+            CCLOG("cocos2d: the content of a render target could not be saved");
+        CC_SAFE_RELEASE(image);
+        texture->release();
+    }, false);
+}
+
+void VolatileTextureMgr::saveRenderTargets()
+{
+    for (const auto& item : _textures)
+        if (item->_texture->isRenderTarget())
+            saveRenderTarget(item->_texture);
+}
+
+void VolatileTextureMgr::releaseSavedRenderTargets()
+{
+    for (const auto& item : _textures)
+    {
+        if (!item->_texture->isRenderTarget())
+            continue;
+        CC_SAFE_RELEASE_NULL(item->_uiImage);
+        item->_cashedImageType = VolatileTexture::kInvalid;
+    }
+}
+
 VolatileTexture* VolatileTextureMgr::findVolotileTexture(Texture2D *tt)
 {
-    VolatileTexture *vt = nullptr;
-    for (const auto& texture : _textures)
-    {
-        VolatileTexture *v = texture;
-        if (v->_texture == tt)
-        {
-            vt = v;
-            break;
-        }
-    }
+    const auto found = _positions.find(tt);
+    if (found != _positions.end())
+        return *found->second;
 
-    if (!vt)
-    {
-        vt = new (std::nothrow) VolatileTexture(tt);
-        _textures.push_back(vt);
-    }
-
+    auto vt = new (std::nothrow) VolatileTexture(tt);
+    _positions.emplace(tt, _textures.insert(_textures.end(), vt));
     return vt;
 }
 
@@ -809,16 +892,12 @@ void VolatileTextureMgr::addStringTexture(Texture2D *tt, const char* text, const
 
 void VolatileTextureMgr::removeTexture(Texture2D *t)
 {
-    for (auto& item : _textures)
-    {
-        VolatileTexture *vt = item;
-        if (vt->_texture == t)
-        {
-            _textures.remove(vt);
-            delete vt;
-            break;
-        }
-    }
+    const auto found = _positions.find(t);
+    if (found == _positions.end())
+        return;
+    delete *found->second;
+    _textures.erase(found->second);
+    _positions.erase(found);
 }
 
 void VolatileTextureMgr::reloadAllTextures()
@@ -878,7 +957,10 @@ void VolatileTextureMgr::reloadTexture(Texture2D* texture, const std::string& fi
     Data data = FileUtils::getInstance()->getDataFromFile(filename);
 
     if (image && image->initWithImageData(data.getBytes(), data.getSize()))
+    {
+        image->shareData();
         texture->initWithImage(image, pixelFormat);
+    }
 
     CC_SAFE_RELEASE(image);
 }

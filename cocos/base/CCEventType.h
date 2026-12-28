@@ -45,5 +45,14 @@
 // This message is posted in cocos/platform/android/jni/Java_org_cocos2dx_lib_Cocos2dxRenderer.cpp and cocos\platform\wp8-xaml\cpp\Cocos2dRenderer.cpp.
 #define EVENT_COME_TO_BACKGROUND    "event_come_to_background"
 
+// The texture of a font was emptied, or it is ready to be used again. Labels do not need these messages.
+// These messages are posted in cocos/2d/CCFontAtlas.cpp.
+#define EVENT_FONT_ATLAS_PURGED     "__cc_PURGE_FONTATLAS"
+#define EVENT_FONT_ATLAS_RESET      "__cc_RESET_FONTATLAS"
+
+/** Dispatched when the system has little memory left, after the engine gave back what it does not need at the moment.
+ * A game can remove the textures it does not show, for example. */
+#define EVENT_MEMORY_LOW            "event_memory_low"
+
 /// @endcond
 #endif // __CCEVENT_TYPE_H__

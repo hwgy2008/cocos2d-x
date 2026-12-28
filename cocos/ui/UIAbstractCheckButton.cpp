@@ -320,11 +320,7 @@ void AbstractCheckButton::onPressStateChangedToNormal()
     _frontCrossRenderer->setScale(_backgroundTextureScaleX, _backgroundTextureScaleY);
     
     
-    if (_isSelected)
-    {
-        _frontCrossRenderer->setVisible(true);
-        _frontCrossRendererAdaptDirty = true;
-    }
+    updateCrossVisibility();
 }
 
 void AbstractCheckButton::onPressStateChangedToPressed()
@@ -369,13 +365,21 @@ void AbstractCheckButton::onPressStateChangedToDisabled()
     }
     
     _backGroundSelectedBoxRenderer->setVisible(false);
-    _frontCrossRenderer->setVisible(false);
     _backGroundBoxRenderer->setScale(_backgroundTextureScaleX, _backgroundTextureScaleY);
     _frontCrossRenderer->setScale(_backgroundTextureScaleX, _backgroundTextureScaleY);
     
+    updateCrossVisibility();
+}
+
+void AbstractCheckButton::updateCrossVisibility()
+{
+    // Without textures of its own the disabled state shows the normal ones in gray.
+    const bool useDisabledCross = !isBright() && _isBackgroundDisabledTextureLoaded && _isFrontCrossDisabledTextureLoaded;
+    _frontCrossRenderer->setVisible(_isSelected && !useDisabledCross);
+    _frontCrossDisabledRenderer->setVisible(_isSelected && useDisabledCross);
     if (_isSelected)
     {
-        _frontCrossDisabledRenderer->setVisible(true);
+        _frontCrossRendererAdaptDirty = true;
         _frontCrossDisabledRendererAdaptDirty = true;
     }
 }
@@ -397,7 +401,7 @@ void AbstractCheckButton::setSelected(bool selected)
         return;
     }
     _isSelected = selected;
-    _frontCrossRenderer->setVisible(_isSelected);
+    updateCrossVisibility();
 }
 
 bool AbstractCheckButton::isSelected()const

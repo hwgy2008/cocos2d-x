@@ -32,6 +32,8 @@ THE SOFTWARE.
 #include "platform/CCGLView.h"
 #include "glfw3.h"
 
+#include <memory>
+
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_WIN32)
 #ifndef GLFW_EXPOSE_NATIVE_WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -86,6 +88,8 @@ public:
     void setFullscreen(int monitorIndex);
     void setFullscreen(const GLFWvidmode &videoMode, GLFWmonitor *monitor);
     void setWindowed(int width, int height);
+    /** How many refreshes of the display a frame stays at least: 1 waits for the display, 0 does not. */
+    void setSwapInterval(int interval);
     int getMonitorCount() const;
     Size getMonitorSize() const;
 
@@ -93,6 +97,7 @@ public:
     virtual bool isOpenGLReady() override;
     virtual void end() override;
     virtual void swapBuffers() override;
+    virtual backend::SurfaceHost* getSurfaceHost() override;
     virtual void setFrameSize(float width, float height) override;
     virtual void setIMEKeyboardState(bool bOpen) override;
 
@@ -134,6 +139,8 @@ protected:
     virtual ~GLViewImpl();
 
     bool initGlew();
+    /** Returns false if the game does not want Vulkan or this machine does not support it. There is no window then. */
+    bool createVulkanWindow(int width, int height);
 
     bool initWithRect(const std::string& viewName, Rect rect, float frameZoomFactor, bool resizable);
     bool initWithFullScreen(const std::string& viewName);
@@ -163,6 +170,7 @@ protected:
     float _frameZoomFactor;
 
     GLFWwindow* _mainWindow;
+    std::unique_ptr<backend::SurfaceHost> _surfaceHost;
     GLFWmonitor* _monitor;
 
     std::string _glfwError;
@@ -194,51 +202,42 @@ public:
 
     static void onGLFWMouseCallBack(GLFWwindow* window, int button, int action, int modify)
     {
-        if (_view)
-            _view->onGLFWMouseCallBack(window, button, action, modify);
+        notify(&GLViewImpl::onGLFWMouseCallBack, window, button, action, modify);
     }
 
     static void onGLFWMouseMoveCallBack(GLFWwindow* window, double x, double y)
     {
-        if (_view)
-            _view->onGLFWMouseMoveCallBack(window, x, y);
+        notify(&GLViewImpl::onGLFWMouseMoveCallBack, window, x, y);
     }
 
     static void onGLFWMouseScrollCallback(GLFWwindow* window, double x, double y)
     {
-        if (_view)
-            _view->onGLFWMouseScrollCallback(window, x, y);
+        notify(&GLViewImpl::onGLFWMouseScrollCallback, window, x, y);
     }
 
     static void onGLFWKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods)
     {
-        if (_view)
-            _view->onGLFWKeyCallback(window, key, scancode, action, mods);
+        notify(&GLViewImpl::onGLFWKeyCallback, window, key, scancode, action, mods);
     }
 
     static void onGLFWCharCallback(GLFWwindow* window, unsigned int character)
     {
-        if (_view)
-            _view->onGLFWCharCallback(window, character);
+        notify(&GLViewImpl::onGLFWCharCallback, window, character);
     }
 
     static void onGLFWWindowPosCallback(GLFWwindow* windows, int x, int y)
     {
-        if (_view)
-            _view->onGLFWWindowPosCallback(windows, x, y);
+        notify(&GLViewImpl::onGLFWWindowPosCallback, windows, x, y);
     }
 
     static void onGLFWWindowSizeFunCallback(GLFWwindow *window, int width, int height)
     {
-        if (_view)
-            _view->onGLFWWindowSizeFunCallback(window, width, height);
+        notify(&GLViewImpl::onGLFWWindowSizeFunCallback, window, width, height);
     }
-
 
     static void onGLFWframebuffersize(GLFWwindow *window, int width, int height)
     {
-        if (_view)
-            _view->onGLFWframebuffersize(window, width, height);
+        notify(&GLViewImpl::onGLFWframebuffersize, window, width, height);
     }
 
     static void setGLViewImpl(GLViewImpl* view)
@@ -246,24 +245,38 @@ public:
         _view = view;
     }
 
+    /**
+     * Lets the system tell the window what it cannot wait with, while the main thread waits for the render thread. The view
+     * hears about it in the next pollEvents().
+     */
+    static void receiveUrgentMessages();
+    static void deliverDelayedEvents();
+
     static void onGLFWWindowIconifyCallback(GLFWwindow* window, int iconified)
     {
-        if (_view)
-        {
-            _view->onGLFWWindowIconifyCallback(window, iconified);
-        }
+        notify(&GLViewImpl::onGLFWWindowIconifyCallback, window, iconified);
     }
 
     static void onGLFWWindowFocusCallback(GLFWwindow* window, int focused)
     {
-        if (_view)
-        {
-            _view->onGLFWWindowFocusCallback(window, focused);
-        }
+        notify(&GLViewImpl::onGLFWWindowFocusCallback, window, focused);
     }
 
-
 private:
+    /** Whether the view has to be told later. */
+    static bool delay(const std::function<void()>& event);
+
+    template <typename... Parameters, typename... Arguments>
+    static void notify(void (GLViewImpl::*callback)(Parameters...), Arguments... arguments)
+    {
+        const auto event = [=] {
+            if (_view)
+                (_view->*callback)(arguments...);
+        };
+        if (!delay(event))
+            event();
+    }
+
     static GLViewImpl* _view;
 };
 

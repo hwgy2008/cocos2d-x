@@ -70,6 +70,7 @@ public:
     virtual bool isOpenGLReady() override;
     virtual void end() override;
     virtual void swapBuffers() override;
+    virtual backend::SurfaceHost* getSurfaceHost() override;
     virtual void setIMEKeyboardState(bool bOpen) override;
 
     virtual Rect getSafeAreaRect() const override;

@@ -140,7 +140,7 @@ public:
      *    Set the rate to be Vec2(0,1); and set the midpoint to = Vec2(0,.5f).
      * @param barChangeRate A Vec2.
      */
-    void setBarChangeRate(const Vec2& barChangeRate ) { _barChangeRate = barChangeRate; }
+    void setBarChangeRate(const Vec2& barChangeRate);
     
     /** Returns the BarChangeRate.
      *
@@ -150,6 +150,7 @@ public:
 
     // Overrides
     virtual void draw(Renderer *renderer, const Mat4 &transform, uint32_t flags) override;
+    virtual void setProgramState(backend::ProgramState* programState) override;
     virtual void setAnchorPoint(const Vec2& anchorPoint) override;
     virtual void setColor(const Color3B &color) override;
     virtual const Color3B& getColor() const override;
@@ -177,6 +178,7 @@ protected:
     void updateBar();
     void updateRadial();
     virtual void updateColor() override;
+    void rebuildVertices();
     Vec2 boundaryTexCoord(char index);
 
     Type _type = Type::RADIAL;
@@ -191,14 +193,8 @@ protected:
     CustomCommand _customCommand;
     CustomCommand _customCommand2;
     
-    backend::ProgramState* _programState = nullptr;
-    backend::ProgramState* _programState2 = nullptr;
-
-    backend::UniformLocation _locMVP1;
-    backend::UniformLocation _locTex1;
-
-    backend::UniformLocation _locMVP2;
-    backend::UniformLocation _locTex2;
+    backend::UniformLocation _mvpMatrixLocation;
+    backend::UniformLocation _textureLocation;
 
 private:
     CC_DISALLOW_COPY_AND_ASSIGN(ProgressTimer);

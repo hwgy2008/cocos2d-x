@@ -161,9 +161,6 @@ private:
     void onBeforeDraw();
     void onAfterDraw();
 protected:
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener;
-#endif
     void initBuffer();
 
 protected:
@@ -289,9 +286,6 @@ protected:
     
     TextureCube*  _texture;
     
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener;
-#endif
 
 private:
     bool _actived;

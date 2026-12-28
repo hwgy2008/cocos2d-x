@@ -76,6 +76,9 @@ LightTest::LightTest()
 
 LightTest::~LightTest()
 {
+    if (_ambientLightLabel)
+        _ambientLightLabel->release();
+
     if (_spotLightLabel)
         _spotLightLabel->release();
 

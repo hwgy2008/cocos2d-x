@@ -47,6 +47,9 @@ class TextureCube;
 class CC_DLL Skybox : public Node
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     CREATE_FUNC(Skybox);
     
     /** create skybox from 6 textures.

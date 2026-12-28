@@ -116,10 +116,9 @@ void NodeGrid::visit(Renderer *renderer, const Mat4 &parentTransform, uint32_t p
     director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
 
-    Director::Projection beforeProjectionType = Director::Projection::DEFAULT;
     if(_nodeGrid && _nodeGrid->isActive())
     {
-        beforeProjectionType = Director::getInstance()->getProjection();
+        director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
         _nodeGrid->set2DProjection();
     }
 
@@ -165,8 +164,8 @@ void NodeGrid::visit(Renderer *renderer, const Mat4 &parentTransform, uint32_t p
     
     if(_nodeGrid && _nodeGrid->isActive())
     {
-        // restore projection
-        director->setProjection(beforeProjectionType);
+        // restore projection, which is that of the camera or of another grid around this one
+        director->popMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     }
 
     onGridEndDraw();

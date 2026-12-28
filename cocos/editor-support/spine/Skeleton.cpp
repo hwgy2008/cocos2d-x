@@ -62,6 +62,7 @@ Skeleton::Skeleton(SkeletonData *skeletonData) :
 		_skin(NULL),
 		_color(1, 1, 1, 1),
 		_time(0),
+		_unkeyedState(0),
 		_scaleX(1),
 		_scaleY(1),
 		_x(0),
@@ -214,16 +215,7 @@ void Skeleton::printUpdateCache() {
 
 void Skeleton::updateWorldTransform() {
 	for (size_t i = 0, n = _updateCacheReset.size(); i < n; ++i) {
-		Bone *boneP = _updateCacheReset[i];
-		Bone &bone = *boneP;
-		bone._ax = bone._x;
-		bone._ay = bone._y;
-		bone._arotation = bone._rotation;
-		bone._ascaleX = bone._scaleX;
-		bone._ascaleY = bone._scaleY;
-		bone._ashearX = bone._shearX;
-		bone._ashearY = bone._shearY;
-		bone._appliedValid = true;
+		_updateCacheReset[i]->resetAppliedTransform();
 	}
 
 	for (size_t i = 0, n = _updateCache.size(); i < n; ++i) {
@@ -563,15 +555,13 @@ void Skeleton::sortIkConstraint(IkConstraint *constraint) {
 	Bone *parent = constrained[0];
 	sortBone(parent);
 
-	if (constrained.size() > 1) {
-		Bone *child = constrained[constrained.size() - 1];
-		if (!_updateCache.contains(child)) _updateCacheReset.add(child);
-	}
+	Bone *child = constrained[constrained.size() - 1];
+	constraint->_posesChild = !child->_sorted;
 
 	_updateCache.add(constraint);
 
 	sortReset(parent->getChildren());
-	constrained[constrained.size() - 1]->_sorted = true;
+	child->_sorted = true;
 }
 
 void Skeleton::sortPathConstraint(PathConstraint *constraint) {

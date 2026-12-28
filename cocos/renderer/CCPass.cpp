@@ -117,7 +117,9 @@ Pass* Pass::clone() const
     {
         pass->_renderState = _renderState;
 
-        pass->setProgramState(_programState->clone());
+        auto programState = _programState->clone();
+        pass->setProgramState(programState);
+        programState->release();
 
         pass->_vertexAttribBinding = _vertexAttribBinding;
         CC_SAFE_RETAIN(pass->_vertexAttribBinding);
@@ -183,8 +185,10 @@ void Pass::draw(MeshCommand *meshCommand, float globalZOrder, backend::Buffer* v
                 unsigned int indexCount, const Mat4& modelView)
 {
 
-    meshCommand->setBeforeCallback(CC_CALLBACK_0(Pass::onBeforeVisitCmd, this, meshCommand));
-    meshCommand->setAfterCallback(CC_CALLBACK_0(Pass::onAfterVisitCmd, this, meshCommand));
+    // Small enough for std::function to store them without an allocation.
+    meshCommand->setBeforeCallback([this, meshCommand] { onBeforeVisitCmd(meshCommand); });
+    meshCommand->setAfterCallback([this, meshCommand] { onAfterVisitCmd(meshCommand); });
+    meshCommand->setNativeCallbacks(false);
     meshCommand->init(globalZOrder, modelView);
     meshCommand->setPrimitiveType(primitive);
     meshCommand->setIndexBuffer(indexBuffer, indexFormat);

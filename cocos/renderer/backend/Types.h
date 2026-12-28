@@ -124,6 +124,19 @@ enum class PixelFormat
     // a stencil render target.
     D24S8,
 
+    //! 4-bit ETC2-compressed texture
+    ETC2_RGB,
+    //! 8-bit ETC2-compressed texture with alpha channel
+    ETC2_RGBA,
+    //! ASTC-compressed texture with 8 bits for each pixel, always with alpha channel
+    ASTC4x4,
+    //! ASTC-compressed texture with 5.12 bits for each pixel
+    ASTC5x5,
+    //! ASTC-compressed texture with 3.56 bits for each pixel
+    ASTC6x6,
+    //! ASTC-compressed texture with 2 bits for each pixel
+    ASTC8x8,
+
     DEFAULT = AUTO,
 
     NONE = -1
@@ -284,6 +297,7 @@ struct UniformInfo
     //only used in metal
     bool isMatrix = false;
     bool needConvert = false;
+    unsigned int componentSize = 0; ///< Bytes of one float, int or bool.
 };
 
 struct UniformLocation
@@ -331,7 +345,7 @@ enum class ProgramType : size_t
     POSITION_COLOR_LENGTH_TEXTURE,          //positionColorLengthTexture_vert, positionColorLengthTexture_frag
     POSITION_COLOR_TEXTURE_AS_POINTSIZE,    //positionColorTextureAsPointsize_vert, positionColor_frag
     POSITION_COLOR,                         //positionColor_vert,           positionColor_frag
-    POSITION,                               //position_vert,                positionColor_frag
+    POSITION,                               //position_vert,                position_frag
     POSITION_UCOLOR,                        //positionUColor_vert,          positionUColor_frag
     POSITION_TEXTURE,                       //positionTexture_vert,         positionTexture_frag
     POSITION_TEXTURE_COLOR,                 //positionTextureColor_vert,    positionTextureColor_frag
@@ -363,6 +377,30 @@ enum class ProgramType : size_t
     PARTICLE_COLOR_3D,                      //CC3D_particle_vert,                   CC3D_particleColor_frag
 
     CUSTOM_PROGRAM,                         //user-define program
+};
+
+enum Uniform : uint32_t
+{
+    MVP_MATRIX,
+    TEXTURE,
+    TEXTURE1,
+    TEXTURE2,
+    TEXTURE3,
+    TEXT_COLOR,
+    EFFECT_TYPE,
+    EFFECT_COLOR,
+    UNIFORM_MAX //Maximum uniforms
+};
+
+enum Attribute : uint32_t
+{
+    POSITION,
+    COLOR,
+    TEXCOORD,
+    TEXCOORD1,
+    TEXCOORD2,
+    TEXCOORD3,
+    ATTRIBUTE_MAX //Maximum attributes
 };
 
 ///built-in uniform name

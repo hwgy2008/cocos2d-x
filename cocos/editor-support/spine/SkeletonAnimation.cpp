@@ -83,28 +83,28 @@ SkeletonAnimation* SkeletonAnimation::createWithJsonFile (const std::string& ske
 	SkeletonAnimation* node = new SkeletonAnimation();
 	node->initWithJsonFile(skeletonJsonFile, atlas, scale);
 	node->autorelease();
-	return node;
+	return node->_skeleton ? node : nullptr;
 }
 
 SkeletonAnimation* SkeletonAnimation::createWithJsonFile (const std::string& skeletonJsonFile, const std::string& atlasFile, float scale) {
 	SkeletonAnimation* node = new SkeletonAnimation();
 	node->initWithJsonFile(skeletonJsonFile, atlasFile, scale);
 	node->autorelease();
-	return node;
+	return node->_skeleton ? node : nullptr;
 }
 
 SkeletonAnimation* SkeletonAnimation::createWithBinaryFile (const std::string& skeletonBinaryFile, Atlas* atlas, float scale) {
 	SkeletonAnimation* node = new SkeletonAnimation();
 	node->initWithBinaryFile(skeletonBinaryFile, atlas, scale);
 	node->autorelease();
-	return node;
+	return node->_skeleton ? node : nullptr;
 }
 
 SkeletonAnimation* SkeletonAnimation::createWithBinaryFile (const std::string& skeletonBinaryFile, const std::string& atlasFile, float scale) {
 	SkeletonAnimation* node = new SkeletonAnimation();
 	node->initWithBinaryFile(skeletonBinaryFile, atlasFile, scale);
 	node->autorelease();
-	return node;
+	return node->_skeleton ? node : nullptr;
 }
 
 

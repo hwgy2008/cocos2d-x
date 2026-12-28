@@ -25,6 +25,8 @@
 #pragma once
 
 #include "renderer/CCRenderCommand.h"
+#include "base/CCRefPtr.h"
+#include "renderer/backend/Buffer.h"
 
 /**
  * @addtogroup renderer
@@ -32,11 +34,6 @@
  */
 
 NS_CC_BEGIN
-
-namespace backend
-{
-    class Buffer;
-}
 
 /**
 Custom command is used to draw all things except triangle commands. You can use
@@ -68,6 +65,9 @@ public:
 
 	/**Constructor.*/
     CustomCommand();
+    /** Copies share the buffers. */
+    CustomCommand(const CustomCommand& other);
+    CustomCommand& operator=(const CustomCommand& other);
     /**Destructor.*/
     ~CustomCommand();
     
@@ -213,8 +213,8 @@ public:
 protected:
     std::size_t computeIndexSize() const;
 
-    backend::Buffer* _vertexBuffer = nullptr;
-    backend::Buffer* _indexBuffer = nullptr;
+    RefPtr<backend::Buffer> _vertexBuffer;
+    RefPtr<backend::Buffer> _indexBuffer;
     
     std::size_t _vertexDrawStart = 0;
     std::size_t _vertexDrawCount = 0;

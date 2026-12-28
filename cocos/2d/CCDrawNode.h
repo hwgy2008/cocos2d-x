@@ -55,6 +55,9 @@ class PointArray;
 class CC_DLL DrawNode : public Node
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     /** creates and initialize a DrawNode node.
      *
      * @return Return an autorelease object.
@@ -319,6 +322,7 @@ protected:
     void setVertexLayout(CustomCommand& cmd);
     void updateBlendState(CustomCommand& cmd);
     void updateUniforms(const Mat4 &transform, CustomCommand& cmd);
+    void uploadVertices(CustomCommand& cmd, V2F_C4B_T2F* vertices, int count, int capacity, int& uploadedCount);
 
     int         _bufferCapacity = 0;
     int         _bufferCount = 0;
@@ -336,7 +340,6 @@ protected:
 
     BlendFunc   _blendFunc;
     
-    backend::ProgramState* _programState = nullptr;
     backend::ProgramState* _programStatePoint = nullptr;
     backend::ProgramState* _programStateLine = nullptr;
     
@@ -350,6 +353,11 @@ protected:
     bool        _isolated = false;
     float       _lineWidth = 0.0f;
     float       _defaultLineWidth = 0.0f;
+
+    // How many vertices the vertex buffers already have. Drawing shapes only adds to the arrays above, draw() uploads what is new.
+    int         _uploadedCount = 0;
+    int         _uploadedCountGLPoint = 0;
+    int         _uploadedCountGLLine = 0;
 private:
     CC_DISALLOW_COPY_AND_ASSIGN(DrawNode);
 };

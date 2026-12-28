@@ -3,12 +3,14 @@ import org.gradle.internal.os.OperatingSystem;
 apply plugin: 'com.android.application'
 
 android {
+    namespace 'org.cocos2dx.hellolua'
     compileSdkVersion PROP_COMPILE_SDK_VERSION.toInteger()
+    ndkVersion PROP_NDK_VERSION
 
     defaultConfig {
         applicationId "org.cocos2dx.hellolua"
-        minSdkVersion PROP_MIN_SDK_VERSION
-        targetSdkVersion PROP_TARGET_SDK_VERSION
+        minSdkVersion PROP_MIN_SDK_VERSION.toInteger()
+        targetSdkVersion PROP_TARGET_SDK_VERSION.toInteger()
         versionCode 1
         versionName "1.0"
 
@@ -36,6 +38,7 @@ android {
     externalNativeBuild {
         cmake {
             path "../../../../CMakeLists.txt"
+            version "3.22.1+" // Any newer one will do as well.
         }
     }
 
@@ -55,7 +58,6 @@ android {
         release {
             debuggable false
             jniDebuggable false
-            renderscriptDebuggable false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -67,7 +69,6 @@ android {
         debug {
             debuggable true
             jniDebuggable true
-            renderscriptDebuggable true
         }
     }
 }
@@ -235,3 +236,7 @@ dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation project(':libcocos2dx')
 }
+
+// Vulkan needs shaders that are built ahead.
+ext.shaderFolders = ["${projectDir}/../../../../res"]
+apply from: "../../../cocos2d-x/tools/ccshader/shaders.gradle"

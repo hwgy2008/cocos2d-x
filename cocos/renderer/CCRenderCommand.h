@@ -59,7 +59,9 @@ public:
         TRIANGLES_COMMAND,
         /**Callback command, used for calling callback for rendering.*/
         CALLBACK_COMMAND,
-        CAPTURE_SCREEN_COMMAND
+        CAPTURE_SCREEN_COMMAND,
+        /**Native render command, used to run native graphics code on the thread that owns the graphics context.*/
+        NATIVE_COMMAND
     };
 
     /**
@@ -98,6 +100,22 @@ public:
 
     const Mat4 & getMV() const { return _mv; }
 
+    /**
+     * Tells whether callbacks of this command may call the graphics API themselves. True by default.
+     * Without a render thread, everything before such a callback is drawn first and all state is set again after it.
+     */
+    void setNativeCallbacks(bool value) { _hasNativeCallbacks = value; }
+    bool hasNativeCallbacks() const { return _hasNativeCallbacks; }
+
+    /** Whether the command waits in the queues of the renderer. It is taken out of them when it is destroyed. */
+    bool isQueued() const;
+
+    /**
+     * Sets what the command is drawn with. Unlike changing the pipeline descriptor it can be used while the command is
+     * queued: the program state is kept until the command has been rendered.
+     */
+    void setProgramState(backend::ProgramState* programState);
+
 protected:
     /**Constructor.*/
     RenderCommand();
@@ -123,6 +141,8 @@ protected:
     
     /** Is the command been rendered on 3D pass. */
     bool _is3D = false;
+
+    bool _hasNativeCallbacks = true;
     
     /** Depth from the model view matrix.*/
     float _depth = 0.f;
@@ -130,6 +150,19 @@ protected:
     Mat4 _mv;
 
     PipelineDescriptor _pipelineDescriptor;
+
+private:
+    friend class Renderer;
+
+    /// Tells which filling of the render queues the command belongs to. A copy of a queued command is not queued.
+    struct QueueSerial
+    {
+        QueueSerial() {}
+        QueueSerial(const QueueSerial& /*other*/) {}
+        QueueSerial& operator=(const QueueSerial& /*other*/) { return *this; }
+        uint32_t value = 0;
+    };
+    QueueSerial _queueSerial;
 };
 
 NS_CC_END

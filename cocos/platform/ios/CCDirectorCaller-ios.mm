@@ -32,6 +32,9 @@
 
 #import "base/CCDirector.h"
 #import "platform/ios/CCEAGLView-ios.h"
+#import "renderer/CCRenderer.h"
+#import "renderer/backend/Device.h"
+#import "renderer/backend/thread/FrameScheduler.h"
 
 static id s_sharedDirectorCaller;
 
@@ -72,6 +75,9 @@ static id s_sharedDirectorCaller;
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserver:self selector:@selector(appDidBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(appDidBecomeInactive) name:UIApplicationWillResignActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(appDidEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(appWillEnterForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
+        [nc addObserver:self selector:@selector(appDidReceiveMemoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
         
         self.interval = 1;
     }
@@ -98,6 +104,28 @@ static id s_sharedDirectorCaller;
 - (void)appDidBecomeInactive
 {
     isAppActive = NO;
+}
+
+- (void)appDidReceiveMemoryWarning
+{
+    if (cocos2d::backend::Device::getExistingInstance())
+        cocos2d::Director::getInstance()->freeUnusedMemory();
+}
+
+// iOS ends an app that gives work to the GPU while it is in the background.
+- (void)appDidEnterBackground
+{
+    if (auto device = cocos2d::backend::Device::getExistingInstance())
+    {
+        cocos2d::Director::getInstance()->getRenderer()->prepareForBackground();
+        device->scheduler().suspend();
+    }
+}
+
+- (void)appWillEnterForeground
+{
+    if (auto device = cocos2d::backend::Device::getExistingInstance())
+        device->scheduler().resume();
 }
 
 -(void) startMainLoop

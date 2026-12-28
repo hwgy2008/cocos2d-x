@@ -173,16 +173,20 @@ void log(const char * format, ...)
 
     do
     {
-        std::copy(buf + pos, buf + pos + MAX_LOG_LENGTH, tempBuf);
+        // The last part is shorter, and no part may end in the middle of a character.
+        int count = MIN(len - pos, MAX_LOG_LENGTH);
+        while (pos + count < len && count > 1 && (buf[pos + count] & 0xC0) == 0x80)
+            --count;
+        std::copy(buf + pos, buf + pos + count, tempBuf);
 
-        tempBuf[MAX_LOG_LENGTH] = 0;
+        tempBuf[count] = 0;
 
-        MultiByteToWideChar(CP_UTF8, 0, tempBuf, -1, wszBuf, sizeof(wszBuf));
+        MultiByteToWideChar(CP_UTF8, 0, tempBuf, -1, wszBuf, MAX_LOG_LENGTH + 1);
         OutputDebugStringW(wszBuf);
         WideCharToMultiByte(CP_ACP, 0, wszBuf, -1, tempBuf, sizeof(tempBuf), nullptr, FALSE);
         printf("%s", tempBuf);
 
-        pos += MAX_LOG_LENGTH;
+        pos += count;
 
     } while (pos < len);
     SendLogToWindow(buf);

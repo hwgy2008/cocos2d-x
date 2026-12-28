@@ -626,18 +626,15 @@ protected:
     bool _scissorOldState;
     Rect _clippingOldRect;
     Rect _clippingRect;
-    Layout* _clippingParent;
+    bool _isClippedByParent = false;
+    Rect _parentClippingRect; ///< The parent's clipping area _clippingRect was computed for.
     bool _clippingRectDirty;
     
     //clipping
     StencilStateManager *_stencilStateManager;
 
+    GroupCommand _groupCommandStencil;
     GroupCommand _groupCommand;
-    CallbackCommand _beforeVisitCmdStencil;
-    CallbackCommand _afterDrawStencilCmd;
-    CallbackCommand _afterVisitCmdStencil;
-    CallbackCommand _beforeVisitCmdScissor;
-    CallbackCommand _afterVisitCmdScissor;
     
     bool _doLayoutDirty;
     bool _isInterceptTouch;

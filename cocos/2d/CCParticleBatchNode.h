@@ -70,6 +70,9 @@ class ParticleSystem;
 class CC_DLL ParticleBatchNode : public Node, public TextureProtocol
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     /** Create the particle system with Texture2D, a capacity of particles, which particle system to use.
      *
      * @param tex A given texture.

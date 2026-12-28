@@ -210,6 +210,18 @@ public:
     **/
     bool initWithImage(Image * image, backend::PixelFormat format);
 
+    /**
+     * Prepares the texture for an image that is uploaded in several frames with updateRows(), so that a big one does not
+     * hold up a single frame. Nobody may draw it before all rows are there.
+     * @return False if the image has to be uploaded by initWithImage().
+     * @js NA
+     * @lua NA
+     */
+    bool beginWithImage(Image* image, backend::PixelFormat format);
+    /** The format initWithImage() uploads an image in. If it is another one, the pixels are converted. */
+    static backend::PixelFormat getUploadFormat(backend::PixelFormat imagePixelFormat, backend::PixelFormat format);
+    void updateRows(Image* image, int firstRow, int rowCount);
+
     /** Initializes a texture from a string with dimensions, alignment, font name and font size. 
      
      @param text A null terminated string.
@@ -317,6 +329,20 @@ public:
     void setAlphaTexture(Texture2D* alphaTexture);
     Texture2D* getAlphaTexture() const;
 
+    /**
+     * Gets what a plain sprite with this texture is drawn with at the moment, so that not every sprite needs a program
+     * state of its own. It must not be changed and is only valid until the frame has been rendered.
+     * @js NA
+     * @lua NA
+     */
+    backend::ProgramState* getSpriteProgramState();
+
+    /**
+     * Whether something draws with this texture without holding this object. The materials of 3D models only hold the
+     * backend texture, for example.
+     */
+    bool isBackendTextureInUse();
+
     bool getAlphaTextureName() const;
     
 public:
@@ -324,6 +350,10 @@ public:
     static const PixelFormatInfoMap& getPixelFormatInfoMap();
     
 private:
+    void setImageInfo(int pixelsWide, int pixelsHigh, backend::PixelFormat pixelFormat, bool preMultipliedAlpha, bool hasMipmaps);
+    /** pixelOwner keeps the pixels alive for the upload, nullptr if they have to be copied. */
+    bool initWithMipmaps(MipmapInfo* mipmaps, int mipmapsNum, backend::PixelFormat pixelFormat, backend::PixelFormat renderFormat, int pixelsWide, int pixelsHigh, bool preMultipliedAlpha, const std::shared_ptr<void>& pixelOwner);
+
     /**
     * A struct for storing 9-patch image capInsets.
     */
@@ -410,6 +440,16 @@ protected:
     std::string _filePath;
 
     Texture2D* _alphaTexture;
+
+    struct SpriteProgramState
+    {
+        backend::ProgramState* programState;
+        backend::TextureBackend* texture;
+        backend::TextureBackend* alphaTexture;
+        uint32_t projectionId; ///< See Director::getProjectionId().
+        unsigned int lastFrame;
+    };
+    std::vector<SpriteProgramState> _spriteProgramStates; ///< One for every projection in use, which is nearly always a single one.
     backend::ProgramState* _programState = nullptr;
     backend::UniformLocation _mvpMatrixLocation;
     backend::UniformLocation _textureLocation;

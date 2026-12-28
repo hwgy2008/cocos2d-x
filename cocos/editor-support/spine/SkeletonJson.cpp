@@ -467,7 +467,8 @@ SkeletonData *SkeletonJson::readSkeletonData(const char *json) {
 				skeletonData->_defaultSkin = skin;
 			}
 
-			for (attachmentsMap = Json::getItem(skinMap, "attachments")->_child; attachmentsMap; attachmentsMap = attachmentsMap->_next) {
+			Json *attachments = Json::getItem(skinMap, "attachments");
+			for (attachmentsMap = attachments ? attachments->_child : NULL; attachmentsMap; attachmentsMap = attachmentsMap->_next) {
 				SlotData* slot = skeletonData->findSlot(attachmentsMap->_name);
 				Json *attachmentMap;
 

@@ -40,6 +40,10 @@
 #include <spine/SkeletonData.h>
 #include <spine/Bone.h>
 #include <spine/BoneData.h>
+#include <spine/Slot.h>
+#include <spine/SlotData.h>
+#include <spine/Slot.h>
+#include <spine/SlotData.h>
 #include <spine/AttachmentTimeline.h>
 #include <spine/DrawOrderTimeline.h>
 #include <spine/EventTimeline.h>
@@ -170,6 +174,15 @@ void TrackEntry::setListener(AnimationStateListenerObject* inValue) {
 	_listenerObject = inValue;
 }
 
+float TrackEntry::getTrackComplete() {
+	float duration = _animationEnd - _animationStart;
+	if (duration != 0) {
+		if (_loop) return duration * (1 + (int) (_trackTime / duration));
+		if (_trackTime < duration) return duration;
+	}
+	return _trackTime;
+}
+
 void TrackEntry::reset() {
 	_animation = NULL;
 	_next = NULL;
@@ -246,23 +259,23 @@ void EventQueue::drain() {
 
 	// Don't cache _eventQueueEntries.size() so callbacks can queue their own events (eg, call setAnimation in AnimationState_Complete).
 	for (size_t i = 0; i < _eventQueueEntries.size(); ++i) {
-		EventQueueEntry *queueEntry = &_eventQueueEntries[i];
-		TrackEntry *trackEntry = queueEntry->_entry;
+		EventQueueEntry queueEntry = _eventQueueEntries[i]; // A copy, because the callbacks can make the queue grow.
+		TrackEntry *trackEntry = queueEntry._entry;
 
-		switch (queueEntry->_type) {
+		switch (queueEntry._type) {
 		case EventType_Start:
 		case EventType_Interrupt:
 		case EventType_Complete:
-			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry->_type, trackEntry, NULL);
-			else trackEntry->_listenerObject->callback(&state, queueEntry->_type, trackEntry, NULL);
-			if(!state._listenerObject) state._listener(&state, queueEntry->_type, trackEntry, NULL);
-			else state._listenerObject->callback(&state, queueEntry->_type, trackEntry, NULL);
+			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry._type, trackEntry, NULL);
+			else trackEntry->_listenerObject->callback(&state, queueEntry._type, trackEntry, NULL);
+			if(!state._listenerObject) state._listener(&state, queueEntry._type, trackEntry, NULL);
+			else state._listenerObject->callback(&state, queueEntry._type, trackEntry, NULL);
 			break;
 		case EventType_End:
-			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry->_type, trackEntry, NULL);
-			else trackEntry->_listenerObject->callback(&state, queueEntry->_type, trackEntry, NULL);
-			if (!state._listenerObject) state._listener(&state, queueEntry->_type, trackEntry, NULL);
-			else state._listenerObject->callback(&state, queueEntry->_type, trackEntry, NULL);
+			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry._type, trackEntry, NULL);
+			else trackEntry->_listenerObject->callback(&state, queueEntry._type, trackEntry, NULL);
+			if (!state._listenerObject) state._listener(&state, queueEntry._type, trackEntry, NULL);
+			else state._listenerObject->callback(&state, queueEntry._type, trackEntry, NULL);
 			/* Fall through. */
 		case EventType_Dispose:
 			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, EventType_Dispose, trackEntry, NULL);
@@ -274,10 +287,10 @@ void EventQueue::drain() {
 			_trackEntryPool.free(trackEntry);
 			break;
 		case EventType_Event:
-			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry->_type, trackEntry, queueEntry->_event);
-			else trackEntry->_listenerObject->callback(&state, queueEntry->_type, trackEntry, queueEntry->_event);
-			if (!state._listenerObject) state._listener(&state, queueEntry->_type, trackEntry, queueEntry->_event);
-			else state._listenerObject->callback(&state, queueEntry->_type, trackEntry, queueEntry->_event);
+			if (!trackEntry->_listenerObject) trackEntry->_listener(&state, queueEntry._type, trackEntry, queueEntry._event);
+			else trackEntry->_listenerObject->callback(&state, queueEntry._type, trackEntry, queueEntry._event);
+			if (!state._listenerObject) state._listener(&state, queueEntry._type, trackEntry, queueEntry._event);
+			else state._listenerObject->callback(&state, queueEntry._type, trackEntry, queueEntry._event);
 			break;
 		}
 	}
@@ -288,9 +301,13 @@ void EventQueue::drain() {
 
 const int Subsequent = 0;
 const int First = 1;
-const int Hold = 2;
-const int HoldMix = 3;
-const int NotLast = 4;
+const int HoldSubsequent = 2;
+const int HoldFirst = 3;
+const int HoldMix = 4;
+
+// The attachment state of a slot is that of the skeleton plus one of these if its attachment was set in this call of AnimationState::apply().
+const int Setup = 1;
+const int Current = 2;
 
 AnimationState::AnimationState(AnimationStateData *data) :
 		_data(data),
@@ -418,8 +435,13 @@ bool AnimationState::apply(Skeleton &skeleton) {
 		size_t timelineCount = current._animation->_timelines.size();
 		Vector<Timeline *> &timelines = current._animation->_timelines;
 		if ((i == 0 && mix == 1) || blend == MixBlend_Add) {
-			for (size_t ii = 0; ii < timelineCount; ++ii)
-				timelines[ii]->apply(skeleton, animationLast, animationTime, &_events, mix, blend, MixDirection_In);
+			for (size_t ii = 0; ii < timelineCount; ++ii) {
+				Timeline *timeline = timelines[ii];
+				if (timeline->getRTTI().isExactly(AttachmentTimeline::rtti))
+					applyAttachmentTimeline(static_cast<AttachmentTimeline *>(timeline), skeleton, animationTime, blend, true);
+				else
+					timeline->apply(skeleton, animationLast, animationTime, &_events, mix, blend, MixDirection_In);
+			}
 		} else {
 			Vector<int> &timelineMode = current._timelineMode;
 
@@ -431,13 +453,15 @@ bool AnimationState::apply(Skeleton &skeleton) {
 				Timeline *timeline = timelines[ii];
 				assert(timeline);
 
-				MixBlend timelineBlend = (timelineMode[ii] & (NotLast - 1)) == Subsequent ? blend : MixBlend_Setup;
+				MixBlend timelineBlend = timelineMode[ii] == Subsequent ? blend : MixBlend_Setup;
 
 				RotateTimeline *rotateTimeline = NULL;
 				if (timeline->getRTTI().isExactly(RotateTimeline::rtti)) rotateTimeline = static_cast<RotateTimeline *>(timeline);
 
 				if (rotateTimeline != NULL)
 					applyRotateTimeline(rotateTimeline, skeleton, animationTime, mix, timelineBlend, timelinesRotation, ii << 1, firstFrame);
+				else if (timeline->getRTTI().isExactly(AttachmentTimeline::rtti))
+					applyAttachmentTimeline(static_cast<AttachmentTimeline *>(timeline), skeleton, animationTime, blend, true);
 				else
 					timeline->apply(skeleton, animationLast, animationTime, &_events, mix, timelineBlend, MixDirection_In);
 			}
@@ -448,6 +472,18 @@ bool AnimationState::apply(Skeleton &skeleton) {
 		current._nextAnimationLast = animationTime;
 		current._nextTrackLast = current._trackTime;
 	}
+
+	// Slots go back to the attachment of the setup pose if only animations that are mixing out have set them. They could not do so
+	// at once, because later timelines may deform the attachment.
+	const int setupState = skeleton._unkeyedState + Setup;
+	Vector<Slot *> &slots = skeleton.getSlots();
+	for (size_t i = 0, n = slots.size(); i < n; ++i) {
+		Slot *slot = slots[i];
+		if (slot->_attachmentState != setupState) continue;
+		const String &attachmentName = slot->getData().getAttachmentName();
+		slot->setAttachment(attachmentName.isEmpty() ? NULL : skeleton.getAttachment(slot->getData().getIndex(), attachmentName));
+	}
+	skeleton._unkeyedState += 2;
 
 	_queue->drain();
 	return applied;
@@ -530,32 +566,16 @@ TrackEntry *AnimationState::addAnimation(size_t trackIndex, const String &animat
 TrackEntry *AnimationState::addAnimation(size_t trackIndex, Animation *animation, bool loop, float delay) {
 	assert(animation != NULL);
 
-	TrackEntry *last = expandToIndex(trackIndex);
-	if (last != NULL) {
-		while (last->_next != NULL)
-			last = last->_next;
-	}
-
+	TrackEntry *last = getLast(trackIndex);
 	TrackEntry *entry = newTrackEntry(trackIndex, animation, loop, last);
 
 	if (last == NULL) {
 		setCurrent(trackIndex, entry, true);
 		_queue->drain();
+		if (delay < 0) delay = 0;
 	} else {
 		last->_next = entry;
-		if (delay <= 0) {
-			float duration = last->_animationEnd - last->_animationStart;
-			if (duration != 0) {
-				if (last->_loop) {
-					delay += duration * (1 + (int) (last->_trackTime / duration));
-				} else {
-					delay += MathUtil::max(duration, last->_trackTime);
-				}
-				delay -= _data->getMix(last->_animation, animation);
-			} else {
-				delay = last->_trackTime;
-			}
-		}
+		if (delay <= 0) delay = MathUtil::max(delay + last->getTrackComplete() - entry->_mixDuration, 0.0f);
 	}
 
 	entry->_delay = delay;
@@ -570,11 +590,10 @@ TrackEntry *AnimationState::setEmptyAnimation(size_t trackIndex, float mixDurati
 }
 
 TrackEntry *AnimationState::addEmptyAnimation(size_t trackIndex, float mixDuration, float delay) {
-	if (delay <= 0) {
-		delay -= mixDuration;
-	}
-
+	TrackEntry *last = getLast(trackIndex);
 	TrackEntry *entry = addAnimation(trackIndex, AnimationState::getEmptyAnimation(), false, delay);
+	// addAnimation() uses the mix duration of the data, not the one given here.
+	if (last != NULL && delay <= 0) entry->_delay = MathUtil::max(delay + last->getTrackComplete() - mixDuration, 0.0f);
 	entry->_mixDuration = mixDuration;
 	entry->_trackEnd = mixDuration;
 	return entry;
@@ -636,6 +655,28 @@ Animation *AnimationState::getEmptyAnimation() {
 	return &ret;
 }
 
+TrackEntry *AnimationState::getLast(size_t trackIndex) {
+	TrackEntry *last = trackIndex < _tracks.size() ? _tracks[trackIndex] : NULL;
+	while (last != NULL && last->_next != NULL)
+		last = last->_next;
+	return last;
+}
+
+void AnimationState::applyAttachmentTimeline(AttachmentTimeline *timeline, Skeleton &skeleton, float time, MixBlend blend, bool attachments) {
+	Slot *slot = skeleton.getSlots()[timeline->_slotIndex];
+	if (!slot->getBone().isActive()) return;
+
+	bool isKeyed = time >= timeline->_frames[0];
+	if (isKeyed || blend == MixBlend_Setup || blend == MixBlend_First) {
+		const String &attachmentName = isKeyed ? timeline->getAttachmentName(time) : slot->getData().getAttachmentName();
+		slot->setAttachment(attachmentName.isEmpty() ? NULL : skeleton.getAttachment(timeline->_slotIndex, attachmentName));
+		if (attachments) slot->_attachmentState = skeleton._unkeyedState + Current;
+	}
+
+	// If nothing that counts has set the attachment, apply() sets that of the setup pose in the end.
+	if (slot->_attachmentState <= skeleton._unkeyedState) slot->_attachmentState = skeleton._unkeyedState + Setup;
+}
+
 void AnimationState::applyRotateTimeline(RotateTimeline *rotateTimeline, Skeleton &skeleton, float time, float alpha,
 	MixBlend blend, Vector<float> &timelinesRotation, size_t i, bool firstFrame
 ) {
@@ -682,32 +723,38 @@ void AnimationState::applyRotateTimeline(RotateTimeline *rotateTimeline, Skeleto
 	// Mix between rotations using the direction of the shortest route on the first frame while detecting crosses.
 	float total, diff = r2 - r1;
 	diff -= (16384 - (int) (16384.499999999996 - diff / 360)) * 360;
-	if (diff == 0) {
-		total = timelinesRotation[i];
+	float lastTotal, lastDiff;
+	if (firstFrame) {
+		lastTotal = 0;
+		lastDiff = diff;
 	} else {
-		float lastTotal, lastDiff;
-		if (firstFrame) {
-			lastTotal = 0;
-			lastDiff = diff;
-		} else {
-			lastTotal = timelinesRotation[i]; // Angle and direction of mix, including loops.
-			lastDiff = timelinesRotation[i + 1]; // Difference between bones.
-		}
-
+		lastTotal = timelinesRotation[i]; // Angle and direction of mix, including loops.
+		lastDiff = timelinesRotation[i + 1]; // Difference between bones.
+	}
+	float loops = lastTotal - MathUtil::fmod(lastTotal, 360);
+	total = diff + loops; // Store loops as part of total.
+	if (diff == 0) {
+		// Both have the same angle. If they met after almost a loop, it is complete now.
+		if (MathUtil::abs(lastDiff) <= 90 && MathUtil::abs(lastTotal - loops) > 180) total += 360 * MathUtil::sign(lastTotal);
+		diff = total < 0 ? -FLT_MIN : FLT_MIN; // The next frame needs to know on which side it was.
+	} else {
 		bool current = diff > 0, dir = lastTotal >= 0;
 		// Detect cross at 0 (not 180).
-		if (MathUtil::sign(lastDiff) != MathUtil::sign(diff) && MathUtil::abs(lastDiff) <= 90) {
-			// A cross after a 360 rotation is a loop.
-			if (MathUtil::abs(lastTotal) > 180) lastTotal += 360 * MathUtil::sign(lastTotal);
-			dir = current;
+		if (MathUtil::abs(lastDiff) <= 90 && MathUtil::sign(lastDiff) != MathUtil::sign(diff)) {
+			if (MathUtil::abs(lastTotal - loops) > 180) {
+				// A cross after a 360 rotation is a loop.
+				total += 360 * MathUtil::sign(lastTotal);
+				dir = current;
+			} else if (loops != 0) {
+				// Going back over the start of a loop leaves it.
+				total -= 360 * MathUtil::sign(lastTotal);
+			} else {
+				dir = current;
+			}
 		}
-
-		total = diff + lastTotal - MathUtil::fmod(lastTotal, 360); // Store loops as part of lastTotal.
-		if (dir != current) {
-			total += 360 * MathUtil::sign(lastTotal);
-		}
-		timelinesRotation[i] = total;
+		if (dir != current) total += 360 * MathUtil::sign(lastTotal);
 	}
+	timelinesRotation[i] = total;
 	timelinesRotation[i + 1] = diff;
 	r1 += total * alpha;
 	bone->_rotation = r1 - (16384 - (int) (16384.499999999996 - r1 / 360)) * 360;
@@ -784,13 +831,9 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton, MixBle
 			MixDirection direction = MixDirection_Out;
 			MixBlend timelineBlend;
 			float alpha;
-			switch (timelineMode[i] & (NotLast - 1)) {
+			switch (timelineMode[i]) {
 				case Subsequent:
 					timelineBlend = blend;
-					if (!attachments && (timeline->getRTTI().isExactly(AttachmentTimeline::rtti))) {
-						if ((timelineMode[i] & NotLast) == NotLast) continue;
-						timelineBlend = MixBlend_Setup;
-					}
 					if (!drawOrder && (timeline->getRTTI().isExactly(DrawOrderTimeline::rtti))) continue;
 					alpha = alphaMix;
 					break;
@@ -798,7 +841,11 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton, MixBle
 					timelineBlend = MixBlend_Setup;
 					alpha = alphaMix;
 					break;
-				case Hold:
+				case HoldSubsequent:
+					timelineBlend = blend;
+					alpha = alphaHold;
+					break;
+				case HoldFirst:
 					timelineBlend = MixBlend_Setup;
 					alpha = alphaHold;
 					break;
@@ -811,14 +858,10 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton, MixBle
 			from->_totalAlpha += alpha;
 			if ((timeline->getRTTI().isExactly(RotateTimeline::rtti))) {
 				applyRotateTimeline((RotateTimeline*)timeline, skeleton, animationTime, alpha, timelineBlend, timelinesRotation, i << 1, firstFrame);
+			} else if (timeline->getRTTI().isExactly(AttachmentTimeline::rtti)) {
+				applyAttachmentTimeline(static_cast<AttachmentTimeline *>(timeline), skeleton, animationTime, timelineBlend, attachments);
 			} else {
-				if (timelineBlend == MixBlend_Setup) {
-					if (timeline->getRTTI().isExactly(AttachmentTimeline::rtti)) {
-						if (attachments || (timelineMode[i] & NotLast) == NotLast) direction = MixDirection_In;
-					} else if (timeline->getRTTI().isExactly(DrawOrderTimeline::rtti)) {
-						if (drawOrder) direction = MixDirection_In;
-					}
-				}
+				if (drawOrder && timelineBlend == MixBlend_Setup && timeline->getRTTI().isExactly(DrawOrderTimeline::rtti)) direction = MixDirection_In;
 				timeline->apply(skeleton, animationLast, animationTime, eventBuffer, alpha, timelineBlend, direction);
 			}
 		}
@@ -851,9 +894,11 @@ void AnimationState::queueEvents(TrackEntry *entry, float animationTime) {
 
 	// Queue complete if completed a loop iteration or the animation.
 	bool complete = false;
-	if (entry->_loop)
-		complete = duration == 0 || (trackLastWrapped > MathUtil::fmod(entry->_trackTime, duration));
-	else
+	if (entry->_loop) {
+		// Counts loops instead of comparing the time within them: a frame can be as long as a loop or longer.
+		int cycles = duration == 0 ? 0 : (int) (entry->_trackTime / duration);
+		complete = duration == 0 || (cycles > 0 && cycles > (int) (entry->_trackLast / duration));
+	} else
 		complete = animationTime >= animationEnd && entry->_animationLast < animationEnd;
 	if (complete) _queue->complete(entry);
 
@@ -921,6 +966,8 @@ TrackEntry *AnimationState::newTrackEntry(size_t trackIndex, Animation *animatio
 
 	entry._alpha = 1;
 	entry._interruptAlpha = 1;
+	entry._totalAlpha = 0;
+	entry._mixBlend = MixBlend_Replace;
 	entry._mixTime = 0;
 	entry._mixDuration = (last == NULL) ? 0 : _data->getMix(last->_animation, animation);
 
@@ -953,15 +1000,12 @@ void AnimationState::animationsChanged() {
 			entry = entry->_mixingTo;
 		} while (entry != NULL);
 	}
+}
 
-	_propertyIDs.clear();
-	for (int i = (int)_tracks.size() - 1; i >= 0; i--) {
-		TrackEntry *entry = _tracks[i];
-		while (entry) {
-			computeNotLast(entry);
-			entry = entry->_mixingFrom;
-		}
-	}
+bool AnimationState::addPropertyID(int id) {
+	if (_propertyIDs.containsKey(id)) return false;
+	_propertyIDs.put(id, true);
+	return true;
 }
 
 void AnimationState::computeHold(TrackEntry *entry) {
@@ -974,11 +1018,8 @@ void AnimationState::computeHold(TrackEntry *entry) {
 	timelineHoldMix.setSize(timelinesCount, 0);
 
 	if (to != NULL && to->_holdPrevious) {
-		for (size_t i = 0; i < timelinesCount; i++) {
-			int id = timelines[i]->getPropertyId();
-			if (!_propertyIDs.containsKey(id)) _propertyIDs.put(id, true);
-			timelineMode[i] = Hold;
-		}
+		for (size_t i = 0; i < timelinesCount; i++)
+			timelineMode[i] = addPropertyID(timelines[i]->getPropertyId()) ? HoldFirst : HoldSubsequent;
 		return;
 	}
 
@@ -988,11 +1029,9 @@ void AnimationState::computeHold(TrackEntry *entry) {
 	for (; i < timelinesCount; ++i) {
 		Timeline *timeline = timelines[i];
 		int id = timeline->getPropertyId();
-		if (_propertyIDs.containsKey(id)) {
+		if (!addPropertyID(id)) {
 			timelineMode[i] = Subsequent;
 		} else {
-			_propertyIDs.put(id, true);
-
 			if (to == NULL || timeline->getRTTI().isExactly(AttachmentTimeline::rtti) ||
 					timeline->getRTTI().isExactly(DrawOrderTimeline::rtti) ||
 					timeline->getRTTI().isExactly(EventTimeline::rtti) || !to->_animation->hasTimeline(id)) {
@@ -1000,32 +1039,16 @@ void AnimationState::computeHold(TrackEntry *entry) {
 			} else {
 				for (TrackEntry *next = to->_mixingTo; next != NULL; next = next->_mixingTo) {
 					if (next->_animation->hasTimeline(id)) continue;
-					if (entry->_mixDuration > 0) {
+					if (next->_mixDuration > 0) {
 						timelineMode[i] = HoldMix;
-						timelineHoldMix[i] = entry;
+						timelineHoldMix[i] = next;
 						i++;
 						goto continue_outer; // continue outer;
 					}
 					break;
 				}
-				timelineMode[i] = Hold;
+				timelineMode[i] = HoldFirst;
 			}
-		}
-	}
-}
-
-void AnimationState::computeNotLast(TrackEntry *entry) {
-	Vector<Timeline *> &timelines = entry->_animation->_timelines;
-	size_t timelinesCount = timelines.size();
-	Vector<int> &timelineMode = entry->_timelineMode;
-
-	for (size_t i = 0; i < timelinesCount; i++) {
-		if (timelines[i]->getRTTI().isExactly(AttachmentTimeline::rtti)) {
-			AttachmentTimeline *timeline = static_cast<AttachmentTimeline *>(timelines[i]);
-			if (!_propertyIDs.containsKey(timeline->getSlotIndex()))
-				_propertyIDs.put(timeline->getSlotIndex(), true);
-			else
-				timelineMode[i] |= NotLast;
 		}
 	}
 }

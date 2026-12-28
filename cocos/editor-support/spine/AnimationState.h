@@ -59,6 +59,8 @@ namespace spine {
 	class AnimationStateData;
 	class Skeleton;
 	class RotateTimeline;
+	class AttachmentTimeline;
+	class AttachmentTimeline;
 
 #ifdef SPINE_USE_STD_FUNCTION
 	typedef std::function<void (AnimationState* state, EventType type, TrackEntry* entry, Event* event)> AnimationStateListener;
@@ -251,6 +253,9 @@ namespace spine {
 		AnimationStateListenerObject* _listenerObject;
 
 		void reset();
+
+		/// When the current loop ends, or the animation if it does not loop. The track time if that is over.
+		float getTrackComplete();
 	};
 
 	class SP_API EventQueueEntry : public SpineObject {
@@ -403,6 +408,13 @@ namespace spine {
 
 		static Animation* getEmptyAnimation();
 
+		/// Returns the last entry that is queued on a track, or the current one. NULL if the track is empty.
+		TrackEntry* getLast(size_t trackIndex);
+
+		/// Applies an attachment timeline, whatever the weight of its animation is.
+		/// @param attachments False when the attachment is only shown until apply() has seen all tracks: later timelines may deform it.
+		void applyAttachmentTimeline(AttachmentTimeline* timeline, Skeleton& skeleton, float time, MixBlend blend, bool attachments);
+
 		static void applyRotateTimeline(RotateTimeline* rotateTimeline, Skeleton& skeleton, float time, float alpha, MixBlend pose, Vector<float>& timelinesRotation, size_t i, bool firstFrame);
 
 		/// Returns true when all mixing from entries are complete.
@@ -428,7 +440,8 @@ namespace spine {
 
 		void computeHold(TrackEntry *entry);
 
-		void computeNotLast(TrackEntry *entry);
+		/// Returns true if the property was not animated by an earlier timeline.
+		bool addPropertyID(int id);
 	};
 }
 

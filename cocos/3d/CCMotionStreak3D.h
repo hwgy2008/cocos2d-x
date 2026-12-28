@@ -47,6 +47,9 @@ class Texture2D;
 class CC_DLL MotionStreak3D : public Node, public TextureProtocol
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     /** Creates and initializes a motion streak with fade in seconds, minimum segments, stroke's width, color, texture filename.
      *
      * @param fade The fade time, in seconds.

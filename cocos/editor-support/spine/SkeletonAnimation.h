@@ -112,9 +112,9 @@ CC_CONSTRUCTOR_ACCESS:
 	virtual void initialize () override;
 
 protected:
-	AnimationState* _state;
+	AnimationState* _state = nullptr;
 
-	bool _ownsAnimationStateData;
+	bool _ownsAnimationStateData = false;
 	bool _updateOnlyIfVisible;
 	bool _firstDraw;
 

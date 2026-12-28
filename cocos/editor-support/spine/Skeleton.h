@@ -221,6 +221,7 @@ private:
 	Skin *_skin;
 	Color _color;
 	float _time;
+	int _unkeyedState; // Grows with every call of AnimationState::apply(), so the attachment states of the slots do not have to be reset.
 	float _scaleX, _scaleY;
 	float _x, _y;
 

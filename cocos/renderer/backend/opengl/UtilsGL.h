@@ -70,22 +70,17 @@ public:
 
     /**
      * Convert minifying filter to GLint. i.e. convert SamplerFilter::LINEAR to GL_LINEAR.
-     * If mipmaps is enabled and texture width and height are not power of two, then if minFilter is SamplerFilter::LINEAR, GL_LINEAR is returned, otherwise return GL_NEAREST.
      * @param minFilter Specifies minifying filter.
-     * @param hasMipmaps Specifies whether mipmap is enabled.
-     * @param isPow2 Specifies if texture width and height are power of two.
      * @return Minifying filter
      */
-    static GLint toGLMinFilter(SamplerFilter minFilter, bool hasMipmaps, bool isPow2);
+    static GLint toGLMinFilter(SamplerFilter minFilter);
 
     /**
      * Convert wrap parameter for texture coordinate to GLint. i.e. convert SamplerAddressMode::REPEAT to GL_REPEAT.
-     * If texture width and height are not power of 2, then GL_CLAMP_TO_EDGE is returned.
      * @param addressMode Specifies wrapping mode.
-     * @param isPow2 Specifies if texture width and height are power of two.
      * @return Wrap mode.
      */
-    static GLint toGLAddressMode(SamplerAddressMode addressMode, bool isPow2);
+    static GLint toGLAddressMode(SamplerAddressMode addressMode);
 
     /**
      * Get textrue parameters from texture pixle format.
@@ -137,14 +132,32 @@ public:
      * @param primitiveType Specifies the kind of primitives to convert.
      * @return Primitive type.
      */
-    static GLenum toGLPrimitiveType(PrimitiveType primitiveType);
+    static GLenum toGLPrimitiveType(PrimitiveType primitiveType)
+    {
+        switch (primitiveType)
+        {
+        case PrimitiveType::POINT:
+            return GL_POINTS;
+        case PrimitiveType::LINE:
+            return GL_LINES;
+        case PrimitiveType::LINE_STRIP:
+            return GL_LINE_STRIP;
+        case PrimitiveType::TRIANGLE_STRIP:
+            return GL_TRIANGLE_STRIP;
+        default:
+            return GL_TRIANGLES;
+        }
+    }
 
     /**
      * Convert index type to GLenum. i.e. convert IndexFormat::U_INT to GL_UNSIGNED_INT.
      * @param indexType Specifies the index type to convert.
      * @return Index type.
      */
-    static GLenum toGLIndexType(IndexFormat indexType);
+    static GLenum toGLIndexType(IndexFormat indexType)
+    {
+        return indexType == IndexFormat::U_INT ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    }
 
     /**
      * Convert cull mode to GLenum. i.e. convert CullMode::BACK to GL_BACK.

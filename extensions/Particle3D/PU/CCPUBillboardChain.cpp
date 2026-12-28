@@ -411,7 +411,7 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
     // The contents of the vertex buffer are correct if they are not dirty
     // and the camera used to build the vertex buffer is still the current 
     // camera.
-    if (!_vertexContentDirty)
+    if (!_vertexContentDirty && !_vertexBuffer->isContentLost())
         return;
 
     VertexInfo vi = {Vec3(0.0f, 0.0f, 0.0f), Vec2(0.0f, 0.0f), Vec4::ONE};
@@ -583,7 +583,7 @@ void PUBillboardChain::updateIndexBuffer()
 {
 
     setupBuffers();
-    if (_indexContentDirty)
+    if (_indexContentDirty || _indexBuffer->isContentLost())
     {
 
         //uint16* pShort = static_cast<uint16*>(
@@ -702,6 +702,7 @@ void PUBillboardChain::init( const std::string &texFile )
 
     _meshCommand.setBeforeCallback(CC_CALLBACK_0(PUBillboardChain::onBeforeDraw, this));
     _meshCommand.setAfterCallback(CC_CALLBACK_0(PUBillboardChain::onAfterDraw, this));
+    _meshCommand.setNativeCallbacks(false);
 }
 
 void PUBillboardChain::render( Renderer* renderer, const Mat4 &transform, ParticleSystem3D* particleSystem )

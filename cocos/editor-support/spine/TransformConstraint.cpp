@@ -306,7 +306,7 @@ void TransformConstraint::applyAbsoluteLocal() {
 		if (shearMix != 0) {
 			float r = target._ashearY - shearY + _data._offsetShearY;
 			r -= (16384 - (int) (16384.499999999996 - r / 360)) * 360;
-			bone._shearY += r * shearMix;
+			shearY += r * shearMix;
 		}
 
 		bone.updateWorldTransform(x, y, rotation, scaleX, scaleY, bone._ashearX, shearY);

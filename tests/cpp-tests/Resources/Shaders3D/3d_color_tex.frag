@@ -1,3 +1,4 @@
+// @vertex 3d_position_tex.vert | 3d_position_skin_tex.vert
 #ifdef GL_ES
 varying mediump vec2 TextureCoordOut;
 #else

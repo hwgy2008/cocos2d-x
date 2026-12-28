@@ -207,7 +207,9 @@ void Scene::render(Renderer* renderer, const Mat4& eyeTransform, const Mat4* eye
         //clear background with max depth
         camera->clearBackground();
         //visit the scene
+        renderer->beginVisit(camera);
         visit(renderer, transform, 0);
+        renderer->endVisit();
 #if CC_USE_NAVMESH
         if (_navMesh && _navMeshDebugCamera == camera)
         {

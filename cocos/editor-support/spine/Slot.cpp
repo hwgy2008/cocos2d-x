@@ -36,6 +36,7 @@
 #include <spine/Bone.h>
 #include <spine/Skeleton.h>
 #include <spine/Attachment.h>
+#include <spine/VertexAttachment.h>
 
 using namespace spine;
 
@@ -47,12 +48,14 @@ Slot::Slot(SlotData &data, Bone &bone) :
 		_darkColor(0, 0, 0, 0),
 		_hasDarkColor(data.hasDarkColor()),
 		_attachment(NULL),
-		_attachmentTime(0) {
+		_attachmentTime(0),
+		_attachmentState(0) {
 	setToSetupPose();
 }
 
 void Slot::setToSetupPose() {
 	_color.set(_data.getColor());
+	if (_hasDarkColor) _darkColor.set(_data.getDarkColor());
 
 	const String &attachmentName = _data.getAttachmentName();
 	if (attachmentName.length() > 0) {
@@ -96,9 +99,13 @@ void Slot::setAttachment(Attachment *inValue) {
 		return;
 	}
 
+	// Meshes that are animated by the same deform timelines, as in skins with linked meshes, keep the deformed vertices.
+	if (!inValue || !_attachment || !inValue->getRTTI().instanceOf(VertexAttachment::rtti) || !_attachment->getRTTI().instanceOf(VertexAttachment::rtti)
+		|| static_cast<VertexAttachment *>(inValue)->getDeformAttachment() != static_cast<VertexAttachment *>(_attachment)->getDeformAttachment())
+		_deform.clear();
+
 	_attachment = inValue;
 	_attachmentTime = _skeleton.getTime();
-	_deform.clear();
 }
 
 float Slot::getAttachmentTime() {

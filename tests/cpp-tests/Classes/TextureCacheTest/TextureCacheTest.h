@@ -37,6 +37,7 @@ public:
     CREATE_FUNC(TextureCacheTest);
 
     TextureCacheTest();
+    virtual ~TextureCacheTest();
 
     void addSprite();
     void loadingCallBack(cocos2d::Texture2D *texture);
@@ -55,6 +56,7 @@ public:
     CREATE_FUNC(TextureCacheUnbindTest);
 
     TextureCacheUnbindTest();
+    virtual ~TextureCacheUnbindTest();
 
 private:
     void textureLoadedA(cocos2d::Texture2D* texture);

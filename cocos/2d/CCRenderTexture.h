@@ -151,14 +151,22 @@ public:
      */
     virtual void clearStencil(int stencilValue);
     
-    /* Creates a new Image from with the texture's data.
+    /* Creates a new Image from with the texture's data. Waits for the GPU; prefer newImageAsync during the game.
      * Caller is responsible for releasing it by calling delete.
      *
+     * @param imageCallback Called once before this function returns, with nullptr when reading failed.
      * @param flipImage Whether or not to flip image.
-     * @return An image.
      * @js NA
      */
     void newImage(std::function<void(Image*)> imageCallback, bool flipImage = true);
+
+    /* Same as newImage without waiting.
+     *
+     * @param imageCallback Called once on the main thread at the start of a later frame.
+     * @param flipImage Whether or not to flip image.
+     * @js NA
+     */
+    void newImageAsync(std::function<void(Image*)> imageCallback, bool flipImage = true);
     
     /** Saves the texture into a file using JPEG format. The file will be saved in the Documents folder.
      * Returns true if the operation is successful.
@@ -347,23 +355,18 @@ protected:
     void clearColorAttachment();
 
     void onSaveToFile(const std::string& fileName, bool isRGBA = true, bool forceNonPMA = false);
+    void readImage(const std::function<void(Image*)>& imageCallback, bool flipImage, bool wait);
 
     bool         _keepMatrix = false;
     Rect         _rtTextureRect;
     Rect         _fullRect;
     Rect         _fullviewPort;
 
-    Viewport     _oldViewport;
     
     Texture2D* _texture2D = nullptr;
     Texture2D* _depthStencilTexture = nullptr;
     Texture2D* _texture2DCopy = nullptr;    // a copy of _texture
-    Texture2D* _oldColorAttachment = nullptr;
-    Texture2D* _oldDepthAttachment = nullptr;
-    Texture2D* _oldStencilAttachment = nullptr;
     RenderTargetFlag _renderTargetFlags;
-    RenderTargetFlag _oldRenderTargetFlag;
-    Image*     _UITextureImage = nullptr;
     backend::PixelFormat _pixelFormat = backend::PixelFormat::RGBA8888;
     
     Color4F _clearColor;
@@ -380,11 +383,8 @@ protected:
     Sprite* _sprite = nullptr;
     
     GroupCommand _groupCommand;
-    CallbackCommand _beginCommand;
-    CallbackCommand _endCommand;
 
-    CallbackCommand _beforeClearAttachmentCommand;
-    CallbackCommand _afterClearAttachmentCommand;
+    GroupCommand _clearGroupCommand;
     /*this command is used to encapsulate saveToFile,
      call saveToFile twice will overwrite this command and callback
      and the command and callback will be executed twice.

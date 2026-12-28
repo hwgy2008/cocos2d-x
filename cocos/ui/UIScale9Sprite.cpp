@@ -154,7 +154,7 @@ bool Scale9Sprite::initWithFile(const Rect& capInsets, const std::string& file)
 bool Scale9Sprite::initWithFile(const std::string& filename)
 {
     // calls super
-    auto originalCapInsets = this->getCapInsets();
+    auto originalCapInsets = _usesDefaultCapInsets ? Rect::ZERO : this->getCapInsets();
     bool ret = Sprite::initWithFile(filename);
     setupSlice9(getTexture(), originalCapInsets);
     return ret;
@@ -163,7 +163,7 @@ bool Scale9Sprite::initWithFile(const std::string& filename)
 bool Scale9Sprite::initWithFile(const std::string& filename, const Rect& rect)
 {
     // calls super
-    auto originalCapInsets = this->getCapInsets();
+    auto originalCapInsets = _usesDefaultCapInsets ? Rect::ZERO : this->getCapInsets();
     bool ret = Sprite::initWithFile(filename, rect);
     setupSlice9(getTexture(), originalCapInsets);
     return ret;
@@ -188,7 +188,7 @@ bool Scale9Sprite::initWithSpriteFrameName(const std::string& spriteFrameName, c
 bool Scale9Sprite::initWithSpriteFrameName(const std::string& spriteFrameName)
 {
     // calls super
-    auto originalCapInsets = this->getCapInsets();
+    auto originalCapInsets = _usesDefaultCapInsets ? Rect::ZERO : this->getCapInsets();
     bool ret = Sprite::initWithSpriteFrameName(spriteFrameName);
     setupSlice9(getTexture(), originalCapInsets);
     return ret;
@@ -334,24 +334,28 @@ void Scale9Sprite::setPreferredSize(const Size& preferredSize)
 void Scale9Sprite::setInsetLeft(float insetLeft)
 {
     _insetLeft = insetLeft;
+    _usesDefaultCapInsets = false;
     updateCapInset();
 }
 
 void Scale9Sprite::setInsetTop(float insetTop)
 {
     _insetTop = insetTop;
+    _usesDefaultCapInsets = false;
     updateCapInset();
 }
 
 void Scale9Sprite::setInsetRight(float insetRight)
 {
     _insetRight = insetRight;
+    _usesDefaultCapInsets = false;
     updateCapInset();
 }
 
 void Scale9Sprite::setInsetBottom(float insetBottom)
 {
     _insetBottom = insetBottom;
+    _usesDefaultCapInsets = false;
     updateCapInset();
 }
 
@@ -363,7 +367,9 @@ void Scale9Sprite::updateCapInset()
                        _insetTop,
                        _originalContentSize.width - _insetRight - _insetLeft,
                        _originalContentSize.height - _insetBottom -_insetTop);
+        const bool usesDefault = _usesDefaultCapInsets;
         setCapInsets(capInsets);
+        _usesDefaultCapInsets = usesDefault;
     }
 }
 
@@ -432,6 +438,7 @@ void Scale9Sprite::copyTo(Scale9Sprite* copy) const
     copy->setRenderingType(_renderingType);
     copy->setScale9Enabled(isScale9Enabled());
     copy->_isPatch9 = _isPatch9;
+    copy->_usesDefaultCapInsets = _usesDefaultCapInsets;
     copy->_brightState = _brightState;
 
     // these properties should be part of Sprite::clone() (or Node::clone())
@@ -502,6 +509,7 @@ void Scale9Sprite::resetRender()
 
 void Scale9Sprite::setupSlice9(Texture2D* texture, const Rect& capInsets)
 {
+    _isPatch9 = false;
     if (texture && texture->isContain9PatchInfo()) {
         auto& parsedCapInset = texture->getSpriteFrameCapInset(getSpriteFrame());
 
@@ -519,6 +527,7 @@ void Scale9Sprite::setupSlice9(Texture2D* texture, const Rect& capInsets)
             // and after adjusting the texture, set the new cap insets
             _isPatch9 = true;
             setCapInsets(parsedCapInset);
+            _usesDefaultCapInsets = true; // they belong to this texture
         }
     }
 
@@ -531,6 +540,7 @@ void Scale9Sprite::setupSlice9(Texture2D* texture, const Rect& capInsets)
 void Scale9Sprite::setCapInsets(const cocos2d::Rect &insetsCopy)
 {
     Rect insets = insetsCopy;
+    _usesDefaultCapInsets = insets.equals(Rect::ZERO);
 
     // When Insets == Zero --> we should use a 1/3 of its untrimmed size
     if (insets.equals(Rect::ZERO)) {

@@ -24,7 +24,6 @@
  
 #include "ProgramCache.h"
 #include "Device.h"
-#include "ShaderModule.h"
 #include "renderer/ccShaders.h"
 #include "base/ccMacros.h"
 #include "base/CCConfiguration.h"
@@ -92,8 +91,8 @@ ProgramCache::~ProgramCache()
     {
         CC_SAFE_RELEASE(program.second);
     }
+    _cachedPrograms.clear(); // It is static, so the next cache would find the released programs.
     CCLOGINFO("deallocing ProgramCache: %p", this);
-    ShaderCache::destroyInstance();
 }
 
 bool ProgramCache::init()
@@ -163,7 +162,7 @@ void ProgramCache::addProgram(ProgramType type)
             program = backend::Device::getInstance()->newProgram(positionColor_vert, positionColor_frag);
             break;
         case ProgramType::POSITION:
-            program = backend::Device::getInstance()->newProgram(position_vert, positionColor_frag);
+            program = backend::Device::getInstance()->newProgram(position_vert, position_frag);
             break;
         case ProgramType::LAYER_RADIA_GRADIENT:
             program = backend::Device::getInstance()->newProgram(position_vert, layer_radialGradient_frag);

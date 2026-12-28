@@ -113,6 +113,7 @@ CC_CONSTRUCTOR_ACCESS:
     
 protected:
     virtual void updateColor() override;
+    Color4B getQuadColor() const;
 
 #if CC_LABELATLAS_DEBUG_DRAW
     DrawNode *_debugDrawNode;

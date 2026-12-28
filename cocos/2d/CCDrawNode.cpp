@@ -72,7 +72,6 @@ DrawNode::~DrawNode()
     free(_bufferGLLine);
     _bufferGLLine = nullptr;
     
-    CC_SAFE_RELEASE(_programState);
     CC_SAFE_RELEASE(_programStatePoint);
     CC_SAFE_RELEASE(_programStateLine);
 }
@@ -100,9 +99,6 @@ void DrawNode::ensureCapacity(int count)
     {
         _bufferCapacity += MAX(_bufferCapacity, count);
         _buffer = (V2F_C4B_T2F*)realloc(_buffer, _bufferCapacity*sizeof(V2F_C4B_T2F));
-        
-        _customCommand.createVertexBuffer(sizeof(V2F_C4B_T2F), _bufferCapacity, CustomCommand::BufferUsage::STATIC);
-        _customCommand.updateVertexBuffer(_buffer, _bufferCapacity*sizeof(V2F_C4B_T2F));
     }
 }
 
@@ -114,9 +110,6 @@ void DrawNode::ensureCapacityGLPoint(int count)
     {
         _bufferCapacityGLPoint += MAX(_bufferCapacityGLPoint, count);
         _bufferGLPoint = (V2F_C4B_T2F*)realloc(_bufferGLPoint, _bufferCapacityGLPoint*sizeof(V2F_C4B_T2F));
-        
-        _customCommandGLPoint.createVertexBuffer(sizeof(V2F_C4B_T2F), _bufferCapacityGLPoint, CustomCommand::BufferUsage::STATIC);
-        _customCommandGLPoint.updateVertexBuffer(_bufferGLPoint, _bufferCapacityGLPoint*sizeof(V2F_C4B_T2F));
     }
 }
 
@@ -128,9 +121,6 @@ void DrawNode::ensureCapacityGLLine(int count)
     {
         _bufferCapacityGLLine += MAX(_bufferCapacityGLLine, count);
         _bufferGLLine = (V2F_C4B_T2F*)realloc(_bufferGLLine, _bufferCapacityGLLine*sizeof(V2F_C4B_T2F));
-        
-        _customCommandGLLine.createVertexBuffer(sizeof(V2F_C4B_T2F), _bufferCapacityGLLine, CustomCommand::BufferUsage::STATIC);
-        _customCommandGLLine.updateVertexBuffer(_bufferGLLine, _bufferCapacityGLLine*sizeof(V2F_C4B_T2F));
     }
 }
 
@@ -150,11 +140,10 @@ bool DrawNode::init()
 
 void DrawNode::updateShader()
 {
-    CC_SAFE_RELEASE(_programState);
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_COLOR_LENGTH_TEXTURE);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    _customCommand.getPipelineDescriptor().programState = _programState;
-    setVertexLayout(_customCommand);
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    DrawNode::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
     _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
     _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
 
@@ -173,6 +162,14 @@ void DrawNode::updateShader()
     setVertexLayout(_customCommandGLLine);
     _customCommandGLLine.setDrawType(CustomCommand::DrawType::ARRAY);
     _customCommandGLLine.setPrimitiveType(CustomCommand::PrimitiveType::LINE);
+}
+
+void DrawNode::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    setVertexLayout(_customCommand);
 }
 
 void DrawNode::setVertexLayout(CustomCommand& cmd)
@@ -204,22 +201,9 @@ void DrawNode::updateBlendState(CustomCommand& cmd)
 {
     backend::BlendDescriptor& blendDescriptor = cmd.getPipelineDescriptor().blendDescriptor;
     blendDescriptor.blendEnabled = true;
-    if (_blendFunc == BlendFunc::ALPHA_NON_PREMULTIPLIED)
-    {
-        blendDescriptor.sourceRGBBlendFactor = backend::BlendFactor::SRC_ALPHA;
-        blendDescriptor.destinationRGBBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        blendDescriptor.sourceAlphaBlendFactor = backend::BlendFactor::SRC_ALPHA;
-        blendDescriptor.destinationAlphaBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        setOpacityModifyRGB(false);
-    }
-    else
-    {
-        blendDescriptor.sourceRGBBlendFactor = backend::BlendFactor::ONE;
-        blendDescriptor.destinationRGBBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        blendDescriptor.sourceAlphaBlendFactor = backend::BlendFactor::ONE;
-        blendDescriptor.destinationAlphaBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        setOpacityModifyRGB(true);
-    }
+    blendDescriptor.sourceRGBBlendFactor = blendDescriptor.sourceAlphaBlendFactor = _blendFunc.src;
+    blendDescriptor.destinationRGBBlendFactor = blendDescriptor.destinationAlphaBlendFactor = _blendFunc.dst;
+    setOpacityModifyRGB(_blendFunc != BlendFunc::ALPHA_NON_PREMULTIPLIED);
 }
 
 void DrawNode::updateUniforms(const Mat4 &transform, CustomCommand& cmd)
@@ -235,10 +219,31 @@ void DrawNode::updateUniforms(const Mat4 &transform, CustomCommand& cmd)
     pipelineDescriptor.programState->setUniform(alphaUniformLocation, &alpha, sizeof(alpha));
 }
 
+void DrawNode::uploadVertices(CustomCommand& cmd, V2F_C4B_T2F* vertices, int count, int capacity, int& uploadedCount)
+{
+    if (!cmd.getVertexBuffer() || cmd.getVertexCapacity() != static_cast<std::size_t>(capacity))
+    {
+        cmd.createVertexBuffer(sizeof(V2F_C4B_T2F), capacity, CustomCommand::BufferUsage::STATIC);
+        cmd.updateVertexBuffer(vertices, capacity*sizeof(V2F_C4B_T2F));
+    }
+    else if (uploadedCount < count)
+    {
+        // Shapes are only ever appended, so everything before uploadedCount is up to date. After clear() all is replaced,
+        // for which the driver does not have to wait until the GPU has drawn the old content.
+        if (uploadedCount == 0 || count*sizeof(V2F_C4B_T2F) > cmd.getVertexBuffer()->getContentSize())
+            cmd.updateVertexBuffer(vertices, count*sizeof(V2F_C4B_T2F));
+        else
+            cmd.updateVertexBuffer(vertices + uploadedCount, uploadedCount*sizeof(V2F_C4B_T2F), (count - uploadedCount)*sizeof(V2F_C4B_T2F));
+    }
+    uploadedCount = count;
+    cmd.setVertexDrawInfo(0, count);
+}
+
 void DrawNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
 {
     if(_bufferCount)
     {
+        uploadVertices(_customCommand, _buffer, _bufferCount, _bufferCapacity, _uploadedCount);
         updateBlendState(_customCommand);
         updateUniforms(transform, _customCommand);
         _customCommand.init(_globalZOrder);
@@ -247,6 +252,7 @@ void DrawNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
     
     if(_bufferCountGLPoint)
     {
+        uploadVertices(_customCommandGLPoint, _bufferGLPoint, _bufferCountGLPoint, _bufferCapacityGLPoint, _uploadedCountGLPoint);
         updateBlendState(_customCommandGLPoint);
         updateUniforms(transform, _customCommandGLPoint);
         _customCommandGLPoint.init(_globalZOrder);
@@ -255,6 +261,7 @@ void DrawNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
     
     if(_bufferCountGLLine)
     {
+        uploadVertices(_customCommandGLLine, _bufferGLLine, _bufferCountGLLine, _bufferCapacityGLLine, _uploadedCountGLLine);
         updateBlendState(_customCommandGLLine);
         updateUniforms(transform, _customCommandGLLine);
         _customCommandGLLine.setLineWidth(_lineWidth);
@@ -265,15 +272,14 @@ void DrawNode::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
 
 void DrawNode::drawPoint(const Vec2& position, const float pointSize, const Color4F &color)
 {
+    const Color4B color4B(color);
     ensureCapacityGLPoint(1);
     
     V2F_C4B_T2F *point = _bufferGLPoint + _bufferCountGLPoint;
-    *point = {position, Color4B(color), Tex2F(pointSize,0)};
+    *point = {position, color4B, Tex2F(pointSize,0)};
     
-    _customCommandGLPoint.updateVertexBuffer(point, _bufferCountGLPoint*sizeof(V2F_C4B_T2F), sizeof(V2F_C4B_T2F));
     _bufferCountGLPoint += 1;
     _dirtyGLPoint = true;
-    _customCommandGLPoint.setVertexDrawInfo(0, _bufferCountGLPoint);
 }
 
 void DrawNode::drawPoints(const Vec2 *position, unsigned int numberOfPoints, const Color4F &color)
@@ -283,33 +289,31 @@ void DrawNode::drawPoints(const Vec2 *position, unsigned int numberOfPoints, con
 
 void DrawNode::drawPoints(const Vec2 *position, unsigned int numberOfPoints, const float pointSize, const Color4F &color)
 {
+    const Color4B color4B(color);
     ensureCapacityGLPoint(numberOfPoints);
     
     V2F_C4B_T2F *point = _bufferGLPoint + _bufferCountGLPoint;
     for(unsigned int i=0; i < numberOfPoints; i++)
     {
-        *(point + i) = {position[i], Color4B(color), Tex2F(pointSize,0)};
+        *(point + i) = {position[i], color4B, Tex2F(pointSize,0)};
     }
     
-    _customCommandGLPoint.updateVertexBuffer(point, _bufferCountGLPoint*sizeof(V2F_C4B_T2F), numberOfPoints*sizeof(V2F_C4B_T2F));
     _bufferCountGLPoint += numberOfPoints;
     _dirtyGLPoint = true;
-    _customCommandGLPoint.setVertexDrawInfo(0, _bufferCountGLPoint);
 }
 
 void DrawNode::drawLine(const Vec2 &origin, const Vec2 &destination, const Color4F &color)
 {
+    const Color4B color4B(color);
     ensureCapacityGLLine(2);
     
     V2F_C4B_T2F *point = _bufferGLLine + _bufferCountGLLine;
     
-    *point = {origin, Color4B(color), Tex2F(0.0, 0.0)};
-    *(point+1) = {destination, Color4B(color), Tex2F(0.0, 0.0)};
+    *point = {origin, color4B, Tex2F(0.0, 0.0)};
+    *(point+1) = {destination, color4B, Tex2F(0.0, 0.0)};
     
-    _customCommandGLLine.updateVertexBuffer(point, _bufferCountGLLine*sizeof(V2F_C4B_T2F), 2*sizeof(V2F_C4B_T2F));
     _bufferCountGLLine += 2;
     _dirtyGLLine = true;
-    _customCommandGLLine.setVertexDrawInfo(0, _bufferCountGLLine);
 }
 
 void DrawNode::drawRect(const Vec2 &origin, const Vec2 &destination, const Color4F &color)
@@ -322,6 +326,7 @@ void DrawNode::drawRect(const Vec2 &origin, const Vec2 &destination, const Color
 
 void DrawNode::drawPoly(const Vec2 *poli, unsigned int numberOfPoints, bool closePolygon, const Color4F &color)
 {
+    const Color4B color4B(color);
     unsigned int vertex_count;
     if(closePolygon)
     {
@@ -340,19 +345,17 @@ void DrawNode::drawPoly(const Vec2 *poli, unsigned int numberOfPoints, bool clos
     unsigned int i = 0;
     for(; i < numberOfPoints - 1; i++)
     {
-        *point = {poli[i], Color4B(color), Tex2F(0.0, 0.0)};
-        *(point + 1) = {poli[i+1], Color4B(color), Tex2F(0.0, 0.0)};
+        *point = {poli[i], color4B, Tex2F(0.0, 0.0)};
+        *(point + 1) = {poli[i+1], color4B, Tex2F(0.0, 0.0)};
         point += 2;
     }
     if(closePolygon)
     {
-        *point = {poli[i], Color4B(color), Tex2F(0.0, 0.0)};
-        *(point + 1) = {poli[0], Color4B(color), Tex2F(0.0, 0.0)};
+        *point = {poli[i], color4B, Tex2F(0.0, 0.0)};
+        *(point + 1) = {poli[0], color4B, Tex2F(0.0, 0.0)};
     }
     
-    _customCommandGLLine.updateVertexBuffer(cursor, _bufferCountGLLine*sizeof(V2F_C4B_T2F), vertex_count*sizeof(V2F_C4B_T2F));
     _bufferCountGLLine += vertex_count;
-    _customCommandGLLine.setVertexDrawInfo(0, _bufferCountGLLine);
 }
 
 void DrawNode::drawCircle(const Vec2& center, float radius, float angle, unsigned int segments, bool drawLineToCenter, float scaleX, float scaleY, const Color4F &color)
@@ -476,13 +479,14 @@ void DrawNode::drawCatmullRom(PointArray *points, unsigned int segments, const C
 
 void DrawNode::drawDot(const Vec2 &pos, float radius, const Color4F &color)
 {
+    const Color4B color4B(color);
     unsigned int vertex_count = 2*3;
     ensureCapacity(vertex_count);
     
-    V2F_C4B_T2F a = {Vec2(pos.x - radius, pos.y - radius), Color4B(color), Tex2F(-1.0, -1.0) };
-    V2F_C4B_T2F b = {Vec2(pos.x - radius, pos.y + radius), Color4B(color), Tex2F(-1.0,  1.0) };
-    V2F_C4B_T2F c = {Vec2(pos.x + radius, pos.y + radius), Color4B(color), Tex2F( 1.0,  1.0) };
-    V2F_C4B_T2F d = {Vec2(pos.x + radius, pos.y - radius), Color4B(color), Tex2F( 1.0, -1.0) };
+    V2F_C4B_T2F a = {Vec2(pos.x - radius, pos.y - radius), color4B, Tex2F(-1.0, -1.0) };
+    V2F_C4B_T2F b = {Vec2(pos.x - radius, pos.y + radius), color4B, Tex2F(-1.0,  1.0) };
+    V2F_C4B_T2F c = {Vec2(pos.x + radius, pos.y + radius), color4B, Tex2F( 1.0,  1.0) };
+    V2F_C4B_T2F d = {Vec2(pos.x + radius, pos.y - radius), color4B, Tex2F( 1.0, -1.0) };
     
     V2F_C4B_T2F_Triangle *triangles = (V2F_C4B_T2F_Triangle *)(_buffer + _bufferCount);
     V2F_C4B_T2F_Triangle triangle0 = {a, b, c};
@@ -490,10 +494,8 @@ void DrawNode::drawDot(const Vec2 &pos, float radius, const Color4F &color)
     triangles[0] = triangle0;
     triangles[1] = triangle1;
     
-    _customCommand.updateVertexBuffer(triangles, _bufferCount*sizeof(V2F_C4B_T2F), vertex_count*sizeof(V2F_C4B_T2F));
     _bufferCount += vertex_count;
     _dirty = true;
-    _customCommand.setVertexDrawInfo(0, _bufferCount);
 }
 
 void DrawNode::drawRect(const Vec2 &p1, const Vec2 &p2, const Vec2 &p3, const Vec2& p4, const Color4F &color)
@@ -506,6 +508,7 @@ void DrawNode::drawRect(const Vec2 &p1, const Vec2 &p2, const Vec2 &p3, const Ve
 
 void DrawNode::drawSegment(const Vec2 &from, const Vec2 &to, float radius, const Color4F &color)
 {
+    const Color4B color4B(color);
     unsigned int vertex_count = 6*3;
     ensureCapacity(vertex_count);
     
@@ -531,55 +534,55 @@ void DrawNode::drawSegment(const Vec2 &from, const Vec2 &to, float radius, const
     V2F_C4B_T2F_Triangle *triangles = (V2F_C4B_T2F_Triangle *)(_buffer + _bufferCount);
     
     V2F_C4B_T2F_Triangle triangles0 = {
-        {v0, Color4B(color), v2ToTex2F(-(n + t))},
-        {v1, Color4B(color), v2ToTex2F(n - t)},
-        {v2, Color4B(color), v2ToTex2F(-n)},
+        {v0, color4B, v2ToTex2F(-(n + t))},
+        {v1, color4B, v2ToTex2F(n - t)},
+        {v2, color4B, v2ToTex2F(-n)},
     };
     triangles[0] = triangles0;
 
     V2F_C4B_T2F_Triangle triangles1 = {
-        {v3, Color4B(color), v2ToTex2F(n)},
-        {v1, Color4B(color), v2ToTex2F(n - t)},
-        {v2, Color4B(color), v2ToTex2F(-n)},
+        {v3, color4B, v2ToTex2F(n)},
+        {v1, color4B, v2ToTex2F(n - t)},
+        {v2, color4B, v2ToTex2F(-n)},
     };
     triangles[1] = triangles1;
 
     V2F_C4B_T2F_Triangle triangles2 = {
-        {v3, Color4B(color), v2ToTex2F(n)},
-        {v4, Color4B(color), v2ToTex2F(-n)},
-        {v2, Color4B(color), v2ToTex2F(-n)},
+        {v3, color4B, v2ToTex2F(n)},
+        {v4, color4B, v2ToTex2F(-n)},
+        {v2, color4B, v2ToTex2F(-n)},
     };
     triangles[2] = triangles2;
 
     V2F_C4B_T2F_Triangle triangles3 = {
-        {v3, Color4B(color), v2ToTex2F(n)},
-        {v4, Color4B(color), v2ToTex2F(-n)},
-        {v5, Color4B(color), v2ToTex2F(n) },
+        {v3, color4B, v2ToTex2F(n)},
+        {v4, color4B, v2ToTex2F(-n)},
+        {v5, color4B, v2ToTex2F(n) },
     };
     triangles[3] = triangles3;
 
     V2F_C4B_T2F_Triangle triangles4 = {
-        {v6, Color4B(color), v2ToTex2F(t - n)},
-        {v4, Color4B(color), v2ToTex2F(-n) },
-        {v5, Color4B(color), v2ToTex2F(n)},
+        {v6, color4B, v2ToTex2F(t - n)},
+        {v4, color4B, v2ToTex2F(-n) },
+        {v5, color4B, v2ToTex2F(n)},
     };
     triangles[4] = triangles4;
 
     V2F_C4B_T2F_Triangle triangles5 = {
-        {v6, Color4B(color), v2ToTex2F(t - n)},
-        {v7, Color4B(color), v2ToTex2F(t + n)},
-        {v5, Color4B(color), v2ToTex2F(n)},
+        {v6, color4B, v2ToTex2F(t - n)},
+        {v7, color4B, v2ToTex2F(t + n)},
+        {v5, color4B, v2ToTex2F(n)},
     };
     triangles[5] = triangles5;
     
-    _customCommand.updateVertexBuffer(triangles, _bufferCount*sizeof(V2F_C4B_T2F), vertex_count*sizeof(V2F_C4B_T2F));
     _bufferCount += vertex_count;
     _dirty = true;
-    _customCommand.setVertexDrawInfo(0, _bufferCount);
 }
 
 void DrawNode::drawPolygon(const Vec2 *verts, int count, const Color4F &fillColor, float borderWidth, const Color4F &borderColor)
 {
+    const Color4B fillColor4B(fillColor);
+    const Color4B borderColor4B(borderColor);
     CCASSERT(count >= 0, "invalid count value");
     
     bool outline = (borderColor.a > 0.0f && borderWidth > 0.0f);
@@ -594,9 +597,9 @@ void DrawNode::drawPolygon(const Vec2 *verts, int count, const Color4F &fillColo
     for (int i = 0; i < count-2; i++)
     {
         V2F_C4B_T2F_Triangle tmp = {
-            {verts[0], Color4B(fillColor), v2ToTex2F(Vec2::ZERO)},
-            {verts[i+1], Color4B(fillColor), v2ToTex2F(Vec2::ZERO)},
-            {verts[i+2], Color4B(fillColor), v2ToTex2F(Vec2::ZERO)},
+            {verts[0], fillColor4B, v2ToTex2F(Vec2::ZERO)},
+            {verts[i+1], fillColor4B, v2ToTex2F(Vec2::ZERO)},
+            {verts[i+2], fillColor4B, v2ToTex2F(Vec2::ZERO)},
         };
         
         *cursor++ = tmp;
@@ -637,16 +640,16 @@ void DrawNode::drawPolygon(const Vec2 *verts, int count, const Color4F &fillColo
             Vec2 outer1 = v1 + offset1 * borderWidth;
             
             V2F_C4B_T2F_Triangle tmp1 = {
-                {inner0, Color4B(borderColor), v2ToTex2F(-n0)},
-                {inner1, Color4B(borderColor), v2ToTex2F(-n0)},
-                {outer1, Color4B(borderColor), v2ToTex2F(n0)}
+                {inner0, borderColor4B, v2ToTex2F(-n0)},
+                {inner1, borderColor4B, v2ToTex2F(-n0)},
+                {outer1, borderColor4B, v2ToTex2F(n0)}
             };
             *cursor++ = tmp1;
             
             V2F_C4B_T2F_Triangle tmp2 = {
-                {inner0, Color4B(borderColor), v2ToTex2F(-n0)},
-                {outer0, Color4B(borderColor), v2ToTex2F(n0)},
-                {outer1, Color4B(borderColor), v2ToTex2F(n0)}
+                {inner0, borderColor4B, v2ToTex2F(-n0)},
+                {outer0, borderColor4B, v2ToTex2F(n0)},
+                {outer1, borderColor4B, v2ToTex2F(n0)}
             };
             *cursor++ = tmp2;
         }
@@ -654,9 +657,7 @@ void DrawNode::drawPolygon(const Vec2 *verts, int count, const Color4F &fillColo
         free(extrude);
     }
     
-    _customCommand.updateVertexBuffer(triangles, _bufferCount*sizeof(V2F_C4B_T2F), vertex_count*sizeof(V2F_C4B_T2F));
     _bufferCount += vertex_count;
-    _customCommand.setVertexDrawInfo(0, _bufferCount);
     _dirty = true;
 }
 
@@ -719,19 +720,20 @@ void DrawNode::drawTriangle(const Vec2 &p1, const Vec2 &p2, const Vec2 &p3, cons
     V2F_C4B_T2F_Triangle triangle = {a, b, c};
     triangles[0] = triangle;
 
-    _customCommand.updateVertexBuffer(triangles, _bufferCount*sizeof(V2F_C4B_T2F), vertex_count*sizeof(V2F_C4B_T2F));
     _bufferCount += vertex_count;
     _dirty = true;
-    _customCommand.setVertexDrawInfo(0, _bufferCount);
 }
 
 void DrawNode::clear()
 {
     _bufferCount = 0;
+    _uploadedCount = 0;
     _dirty = true;
     _bufferCountGLLine = 0;
+    _uploadedCountGLLine = 0;
     _dirtyGLLine = true;
     _bufferCountGLPoint = 0;
+    _uploadedCountGLPoint = 0;
     _dirtyGLPoint = true;
     _lineWidth = _defaultLineWidth;
 }

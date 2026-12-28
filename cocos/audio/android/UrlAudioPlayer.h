@@ -85,6 +85,12 @@ public:
 
     // Override Functions EndOv
 
+    /**
+     * Stopped players are destroyed a little later on another thread. Returns once that is done, or false if it takes
+     * too long. OpenSL ES must not be shut down then.
+     */
+    static bool waitUntilReleased();
+
 private:
     UrlAudioPlayer(SLEngineItf engineItf, SLObjectItf outputMixObject, ICallerThreadUtils* callerThreadUtils);
     virtual ~UrlAudioPlayer();
@@ -116,6 +122,7 @@ private:
     SLPlayItf _playItf;
     SLSeekItf _seekItf;
     SLVolumeItf _volumeItf;
+    SLPrefetchStatusItf _prefetchItf;
 
     float _volume;
     float _duration;
@@ -127,6 +134,7 @@ private:
 
     std::thread::id _callerThreadId;
     std::shared_ptr<bool> _isDestroyed;
+    uint32_t _callbackId;
 
     friend class SLUrlAudioPlayerCallbackProxy;
     friend class AudioPlayerProvider;

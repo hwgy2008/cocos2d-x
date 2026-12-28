@@ -150,6 +150,10 @@ void FastTMXLayer::draw(Renderer *renderer, const Mat4& transform, uint32_t flag
         updatePrimitives();
         _dirty = false;
     }
+    else if (_indexBuffer && _indexBuffer->isContentLost())
+    {
+        updateIndexBuffer();
+    }
 
     const auto& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     Mat4 finalMat = projectionMat * _modelViewTransform;

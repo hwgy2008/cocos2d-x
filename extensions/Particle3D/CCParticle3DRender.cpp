@@ -240,7 +240,9 @@ bool Particle3DQuadRender::initQuadRender( const std::string& texFile )
     _stateBlock.setCullFace(true);
 
     _beforeCommand.func = CC_CALLBACK_0(Particle3DQuadRender::onBeforeDraw, this);
+    _beforeCommand.setNativeCallbacks(false);
     _afterCommand.func = CC_CALLBACK_0(Particle3DQuadRender::onAfterDraw, this);
+    _afterCommand.setNativeCallbacks(false);
     return true;
 }
 

@@ -79,8 +79,6 @@ public:
     MeshCommand::PrimitiveType getPrimitiveType() const { return _primitiveType; }
     void   setPrimitiveType(MeshCommand::PrimitiveType primitive) { _primitiveType = primitive; }
     
-    void setIndexData(const MeshData::IndexArray& indexdata);
-    
 CC_CONSTRUCTOR_ACCESS:
     MeshIndexData();
     virtual ~MeshIndexData();
@@ -91,13 +89,9 @@ protected:
     AABB                _aabb; // original aabb of the submesh
     std::string         _id; //id
     MeshCommand::PrimitiveType   _primitiveType = MeshCommand::PrimitiveType::TRIANGLE;
-    MeshData::IndexArray _indexData;
 
     friend class MeshVertexData;
     friend class Sprite3D;
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener = nullptr;
-#endif
 };
 
 /**
@@ -134,8 +128,6 @@ public:
     //TODO: will be removed!
     bool hasVertexAttrib(shaderinfos::VertexKey attrib) const;
 
-    void setVertexData(const std::vector<float> &vertexData);
-    
 CC_CONSTRUCTOR_ACCESS:
     MeshVertexData();
     virtual ~MeshVertexData();
@@ -148,10 +140,6 @@ protected:
     std::vector<MeshVertexAttrib> _attribs; //vertex attributes
     
     int _vertexCount = 0; //vertex count
-    std::vector<float> _vertexData;
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener = nullptr;
-#endif
 };
 
 // end of 3d group

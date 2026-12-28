@@ -70,7 +70,6 @@ _layoutType(Type::ABSOLUTE),
 _clippingType(ClippingType::STENCIL),
 _clippingStencil(nullptr),
 _clippingRect(Rect::ZERO),
-_clippingParent(nullptr),
 _clippingRectDirty(true),
 _stencilStateManager(new StencilStateManager()),
 _doLayoutDirty(true),
@@ -262,23 +261,19 @@ void Layout::stencilClippingVisit(Renderer *renderer, const Mat4& parentTransfor
     CCASSERT(nullptr != director, "Director is null when setting matrix stack");
     director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
-    //Add group command
+    // The stencil and the content are groups of their own, one after the other: 3D content would be rendered before the
+    // stencil if both were in the same group.
+    _groupCommandStencil.init(_globalZOrder);
+    renderer->addCommand(&_groupCommandStencil);
+    renderer->pushGroup(_groupCommandStencil.getRenderQueueID());
+    _stencilStateManager->onBeforeVisit(Renderer::FIRST_IN_GROUP);
+    _clippingStencil->visit(renderer, _modelViewTransform, flags);
+    renderer->popGroup();
 
     _groupCommand.init(_globalZOrder);
+    _groupCommand.setCallbacks([this] { _stencilStateManager->onAfterDrawStencil(); }, [this] { _stencilStateManager->onAfterVisit(); });
     renderer->addCommand(&_groupCommand);
-    
     renderer->pushGroup(_groupCommand.getRenderQueueID());
-    
-//    _beforeVisitCmdStencil.init(_globalZOrder);
-//    _beforeVisitCmdStencil.func = CC_CALLBACK_0(StencilStateManager::onBeforeVisit, _stencilStateManager);
-//    renderer->addCommand(&_beforeVisitCmdStencil);
-    _stencilStateManager->onBeforeVisit(_globalZOrder);
-    
-    _clippingStencil->visit(renderer, _modelViewTransform, flags);
-    
-    _afterDrawStencilCmd.init(_globalZOrder);
-    _afterDrawStencilCmd.func = CC_CALLBACK_0(StencilStateManager::onAfterDrawStencil, _stencilStateManager);
-    renderer->addCommand(&_afterDrawStencilCmd);
     
     int i = 0;      // used by _children
     int j = 0;      // used by _protectedChildren
@@ -323,10 +318,6 @@ void Layout::stencilClippingVisit(Renderer *renderer, const Mat4& parentTransfor
     for(auto it=_children.cbegin()+i, itCend = _children.cend(); it != itCend; ++it)
         (*it)->visit(renderer, _modelViewTransform, flags);
 
-    
-    _afterVisitCmdStencil.init(_globalZOrder);
-    _afterVisitCmdStencil.func = CC_CALLBACK_0(StencilStateManager::onAfterVisit, _stencilStateManager);
-    renderer->addCommand(&_afterVisitCmdStencil);
     
     renderer->popGroup();
     
@@ -391,18 +382,11 @@ void Layout::scissorClippingVisit(Renderer *renderer, const Mat4& parentTransfor
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
     
     _groupCommand.init(_globalZOrder);
+    _groupCommand.setCallbacks([this] { onBeforeVisitScissor(); }, [this] { onAfterVisitScissor(); });
     renderer->addCommand(&_groupCommand);
     renderer->pushGroup(_groupCommand.getRenderQueueID());
 
-    _beforeVisitCmdScissor.init(_globalZOrder);
-    _beforeVisitCmdScissor.func = CC_CALLBACK_0(Layout::onBeforeVisitScissor, this);
-    renderer->addCommand(&_beforeVisitCmdScissor);
-
     ProtectedNode::visit(renderer, parentTransform, parentFlags);
-    
-    _afterVisitCmdScissor.init(_globalZOrder);
-    _afterVisitCmdScissor.func = CC_CALLBACK_0(Layout::onAfterVisitScissor, this);
-    renderer->addCommand(&_afterVisitCmdScissor);
     
     renderer->popGroup();
     director->popMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
@@ -478,6 +462,22 @@ void Layout::setStencilClippingSize(const Size& /*size*/)
     
 const Rect& Layout::getClippingRect() 
 {
+    // Looked up every time: this node is not told when one above is replaced or changes its clipping.
+    Layout* clippingParent = nullptr;
+    for (auto node = getParent(); node && !clippingParent; node = node->getParent())
+    {
+        auto layout = dynamic_cast<Layout*>(node);
+        if (layout && layout->isClippingEnabled())
+            clippingParent = layout;
+    }
+    const auto parentClippingRect = clippingParent ? clippingParent->getClippingRect() : Rect::ZERO;
+    if (_isClippedByParent != (clippingParent != nullptr) || !_parentClippingRect.equals(parentClippingRect))
+    {
+        _isClippedByParent = clippingParent != nullptr;
+        _parentClippingRect = parentClippingRect;
+        _clippingRectDirty = true;
+    }
+
     if (_clippingRectDirty)
     {
         const auto worldPos1 = convertToWorldSpace(Vec2::ZERO);
@@ -488,25 +488,8 @@ const Rect& Layout::getClippingRect()
         const auto scissorWidth = std::fabs(worldPos2.x - worldPos1.x);
         const auto scissorHeight = std::fabs(worldPos2.y - worldPos1.y);
 
-        Layout* parent = this;
-
-        while (parent)
+        if (clippingParent)
         {
-            parent = dynamic_cast<Layout*>(parent->getParent());
-            if (parent)
-            {
-                if (parent->isClippingEnabled())
-                {
-                    _clippingParent = parent;
-                    break;
-                }
-            }
-        }
-
-        if (_clippingParent)
-        {
-            const auto& parentClippingRect = _clippingParent->getClippingRect();
-
             _clippingRect.origin.x = std::max(parentClippingRect.origin.x, worldPos.x);
             _clippingRect.origin.y = std::max(parentClippingRect.origin.y, worldPos.y);
 
@@ -767,6 +750,7 @@ void Layout::setBackGroundColor(const Color3B &color)
     if (_colorRender)
     {
         _colorRender->setColor(color);
+        updateProtectedChildColor(_colorRender);
     }
 }
     
@@ -786,6 +770,7 @@ void Layout::setBackGroundColor(const Color3B &startColor, const Color3B &endCol
     if (_gradientRender)
     {
         _gradientRender->setEndColor(endColor);
+        updateProtectedChildColor(_gradientRender);
     }
 }
     
@@ -808,9 +793,11 @@ void Layout::setBackGroundColorOpacity(uint8_t opacity)
             break;
         case BackGroundColorType::SOLID:
             _colorRender->setOpacity(opacity);
+            updateProtectedChildColor(_colorRender);
             break;
         case BackGroundColorType::GRADIENT:
             _gradientRender->setOpacity(opacity);
+            updateProtectedChildColor(_gradientRender);
             break;
         default:
             break;
@@ -863,6 +850,7 @@ void Layout::updateBackGroundImageColor()
     if (_backGroundImage)
     {
         _backGroundImage->setColor(_backGroundImageColor);
+        updateProtectedChildColor(_backGroundImage);
     }
 }
 
@@ -871,6 +859,7 @@ void Layout::updateBackGroundImageOpacity()
     if (_backGroundImage)
     {
         _backGroundImage->setOpacity(_backGroundImageOpacity);
+        updateProtectedChildColor(_backGroundImage);
     }
 }
 
@@ -880,6 +869,7 @@ void Layout::updateBackGroundImageRGBA()
     {
         _backGroundImage->setColor(_backGroundImageColor);
         _backGroundImage->setOpacity(_backGroundImageOpacity);
+        updateProtectedChildColor(_backGroundImage);
     }
 }
 

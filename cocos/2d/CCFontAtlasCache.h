@@ -54,6 +54,9 @@ public:
     
     static bool releaseFontAtlas(FontAtlas *atlas);
 
+    /** Removes the atlases no label uses at the moment. */
+    static void removeUnusedAtlases();
+
     /** Removes cached data.
      It will purge the textures atlas and if multiple texture exist in one FontAtlas.
      */

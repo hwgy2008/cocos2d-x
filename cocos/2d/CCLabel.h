@@ -27,6 +27,8 @@
 #ifndef _COCOS2D_CCLABEL_H_
 #define _COCOS2D_CCLABEL_H_
 
+#include <list>
+
 #include "2d/CCNode.h"
 #include "renderer/CCCustomCommand.h"
 #include "renderer/CCQuadCommand.h"
@@ -642,6 +644,7 @@ public:
     * set ProgramState of current render command
     */
     virtual void setProgramState(backend::ProgramState *programState) override;
+    virtual backend::ProgramState* getProgramState() const override;
 
     FontAtlas* getFontAtlas() { return _fontAtlas; }
 
@@ -703,6 +706,9 @@ protected:
     struct BatchCommand {
         BatchCommand();
         ~BatchCommand();
+        // Owns the references its commands hold, so copies would release them twice.
+        BatchCommand(const BatchCommand&) = delete;
+        BatchCommand& operator=(const BatchCommand&) = delete;
 
         CustomCommand textCommand;
         CustomCommand outLineCommand;
@@ -710,6 +716,26 @@ protected:
 
         std::array<CustomCommand*, 3> getCommandArray();
     };
+
+    /** Draws a page of the font atlas together with other nodes, which is faster unless the text is long. */
+    struct BatchedText
+    {
+        void update(TextureAtlas* textureAtlas);
+        bool canTint(const Color4B& tint) const;
+
+        TrianglesCommand text;
+        TrianglesCommand outline;
+        TrianglesCommand shadow;
+        std::vector<V3F_C4B_T2F_Quad> quads;
+        uint64_t revision = 0; ///< Of the quads of the atlas.
+        bool hasOneColor = true;
+    };
+    bool drawBatchedText(Renderer* renderer, const Mat4& transform); ///< Returns false if the text cannot be drawn like that.
+
+    friend class FontAtlas;
+    void releaseFontAtlas();
+    void forgetPurgedAtlas(FontAtlas* atlas);
+    void replacePurgedAtlas(FontAtlas* atlas);
 
     virtual void setFontAtlas(FontAtlas* atlas, bool distanceFieldEnabled = false, bool useA8Shader = false);
     bool getFontLetterDef(char32_t character, FontLetterDefinition& letterDef) const;
@@ -740,6 +766,7 @@ protected:
     void createShadowSpriteForSystemFont(const FontDefinition& fontDef);
 
     virtual void updateShaderProgram();
+    void updateTextSpriteProgram();
     void updateBMFontScale();
     void scaleFontSizeDown(float fontSize);
     bool setTTFConfigInternal(const TTFConfig& ttfConfig);
@@ -760,7 +787,8 @@ protected:
     void setVertexLayout(PipelineDescriptor& vertexLayout);
     void updateBlendState();
     void updateEffectUniforms(BatchCommand &batch, TextureAtlas* textureAtlas, Renderer *renderer, const Mat4 &transform);
-    void updateBuffer(TextureAtlas* textureAtlas, CustomCommand& customCommand);
+    void updateBuffer(TextureAtlas* textureAtlas, BatchCommand& batch);
+    bool isDrawn(const BatchCommand& batch, const CustomCommand* command) const; ///< Whether the effects in use need this command.
 
     void updateBatchCommand(BatchCommand &batch);
 
@@ -820,7 +848,8 @@ protected:
 
     QuadCommand _quadCommand;
 
-    std::vector<BatchCommand> _batchCommands;
+    std::list<BatchCommand> _batchCommands; ///< One for every page of the font atlas.
+    std::list<BatchedText> _batchedTexts;   ///< The same for text that is drawn together with other nodes.
     
     Mat4  _shadowTransform;
     int  _uniformEffectColor;
@@ -844,13 +873,17 @@ protected:
 
     /// whether or not the label was inside bounds the previous frame
     bool _insideBounds;
+    uint32_t _cullingId = 0;                /// see Renderer::updateVisibility()
+    bool _hasCustomProgram = false;         /// whether it is none of those updateShaderProgram() chooses from
 
     bool _isOpacityModifyRGB;
 
     std::unordered_map<int, Sprite*> _letters;
 
-    EventListenerCustom* _purgeTextureListener;
-    EventListenerCustom* _resetTextureListener;
+    // Neighbours in the list of the font atlas.
+    Label* _previousInAtlas = nullptr;
+    Label* _nextInAtlas = nullptr;
+    FontAtlas* _purgedAtlas = nullptr; ///< Between forgetPurgedAtlas() and replacePurgedAtlas().
 
 #if CC_LABEL_DEBUG_DRAW
     DrawNode* _debugDrawNode;

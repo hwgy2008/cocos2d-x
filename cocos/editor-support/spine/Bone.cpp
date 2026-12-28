@@ -146,6 +146,16 @@ void Bone::updateWorldTransform(float x, float y, float rotation, float scaleX, 
 		break;
 	}
 	case TransformMode_NoRotationOrReflection: {
+		// The skeleton scales the bone in the end. The parent has that scale already.
+		float skeletonScaleX = _skeleton.getScaleX(), skeletonScaleY = _skeleton.getScaleY();
+		if (skeletonScaleX != 0) {
+			pa /= skeletonScaleX;
+			pb /= skeletonScaleX;
+		}
+		if (skeletonScaleY != 0) {
+			pc /= skeletonScaleY;
+			pd /= skeletonScaleY;
+		}
 		float s = pa * pa + pc * pc;
 		float prx, rx, ry, la, lb, lc, ld;
 		if (s > 0.0001f) {
@@ -497,6 +507,17 @@ bool Bone::isAppliedValid() {
 }
 void Bone::setAppliedValid(bool valid) {
 	_appliedValid = valid;
+}
+
+void Bone::resetAppliedTransform() {
+	_ax = _x;
+	_ay = _y;
+	_arotation = _rotation;
+	_ascaleX = _scaleX;
+	_ascaleY = _scaleY;
+	_ashearX = _shearX;
+	_ashearY = _shearY;
+	_appliedValid = true;
 }
 
 void Bone::updateAppliedTransform() {

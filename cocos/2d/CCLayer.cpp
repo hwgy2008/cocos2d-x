@@ -287,10 +287,26 @@ LayerColor::LayerColor()
     // default blend function
     _blendFunc = BlendFunc::ALPHA_PREMULTIPLIED;
     
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_COLOR);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    LayerColor::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+
+    _customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, 6, CustomCommand::BufferUsage::STATIC);
+    unsigned short indices[] = {0, 1, 2, 2, 1, 3};
+    _customCommand.updateIndexBuffer(indices, sizeof(indices));
+
+    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, CustomCommand::BufferUsage::DYNAMIC);
+
+    _customCommand.setDrawType(CustomCommand::DrawType::ELEMENT);
+    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
+}
+
+void LayerColor::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
     
     auto vertexLayout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
@@ -306,16 +322,7 @@ LayerColor::LayerColor()
     }
     vertexLayout->setLayout(sizeof(_vertexData[0]));
     
-    _mvpMatrixLocation = pipelineDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    
-    _customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, 6, CustomCommand::BufferUsage::STATIC);
-    unsigned short indices[] = {0, 1, 2, 2, 1, 3};
-    _customCommand.updateIndexBuffer(indices, sizeof(indices));
-    
-    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, CustomCommand::BufferUsage::DYNAMIC);
-    
-    _customCommand.setDrawType(CustomCommand::DrawType::ELEMENT);
-    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
+    _mvpMatrixLocation = _programState->getUniformLocation("u_MVPMatrix");
 }
     
 LayerColor::~LayerColor()
@@ -703,16 +710,27 @@ LayerRadialGradient* LayerRadialGradient::create()
 
 LayerRadialGradient::LayerRadialGradient()
 {
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::LAYER_RADIA_GRADIENT);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
-    _mvpMatrixLocation = pipelineDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    _startColorLocation = pipelineDescriptor.programState->getUniformLocation("u_startColor");
-    _endColorLocation = pipelineDescriptor.programState->getUniformLocation("u_endColor");
-    _centerLocation = pipelineDescriptor.programState->getUniformLocation("u_center");
-    _radiusLocation = pipelineDescriptor.programState->getUniformLocation("u_radius");
-    _expandLocation = pipelineDescriptor.programState->getUniformLocation("u_expand");
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    LayerRadialGradient::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+
+    _customCommand.createVertexBuffer(sizeof(_vertices[0]), sizeof(_vertices) / sizeof(_vertices[0]), CustomCommand::BufferUsage::STATIC);
+    _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
+    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
+}
+
+void LayerRadialGradient::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    _mvpMatrixLocation = _programState->getUniformLocation("u_MVPMatrix");
+    _startColorLocation = _programState->getUniformLocation("u_startColor");
+    _endColorLocation = _programState->getUniformLocation("u_endColor");
+    _centerLocation = _programState->getUniformLocation("u_center");
+    _radiusLocation = _programState->getUniformLocation("u_radius");
+    _expandLocation = _programState->getUniformLocation("u_expand");
 
     auto vertexLayout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
@@ -722,10 +740,6 @@ LayerRadialGradient::LayerRadialGradient()
         vertexLayout->setAttribute("a_position", iter->second.location, backend::VertexFormat::FLOAT2, 0, false);
     }
     vertexLayout->setLayout(sizeof(_vertices[0]));
-
-    _customCommand.createVertexBuffer(sizeof(_vertices[0]), sizeof(_vertices) / sizeof(_vertices[0]), CustomCommand::BufferUsage::STATIC);
-    _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
-    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
 }
 
 LayerRadialGradient::~LayerRadialGradient()

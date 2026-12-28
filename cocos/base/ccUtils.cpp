@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include "md5/md5.h"
 
 #include "base/CCDirector.h"
+#include "base/CCRefPtr.h"
 #include "base/CCAsyncTaskPool.h"
 #include "base/CCEventDispatcher.h"
 #include "base/base64.h"
@@ -65,11 +66,12 @@ namespace utils
 /**
 * Capture screen implementation, don't use it directly.
 */
-void onCaptureScreen(const std::function<void(bool, const std::string&)>& afterCaptured, const std::string& filename, const unsigned char* imageData, int width, int height)
+void onCaptureScreen(const std::function<void(bool, const std::string&)>& afterCaptured, const std::string& filename, const std::shared_ptr<void>& imageData, int width, int height)
 {
     if(!imageData)
     {
-        afterCaptured(false, "");
+        if (afterCaptured)
+            afterCaptured(false, "");
         return;
     }
     
@@ -97,7 +99,7 @@ void onCaptureScreen(const std::function<void(bool, const std::string&)>& afterC
         Image* image = new (std::nothrow) Image;
         if (image)
         {
-            image->initWithRawData(imageData, width * height * 4, width, height, 8);
+            image->initWithSharedPixels(imageData, width, height, false);
             if (FileUtils::getInstance()->isAbsolutePath(filename))
             {
                 outputFile = filename;
@@ -141,6 +143,21 @@ void onCaptureScreen(const std::function<void(bool, const std::string&)>& afterC
  * Capture screen interface
  */
 static EventListenerCustom* s_captureScreenListener;
+static std::unordered_map<Node*, EventListenerCustom*> s_captureNodeListener;
+
+/** Captures that were asked for do not happen any more when the director removes all listeners. */
+static void forgetCapturesOnReset()
+{
+    static EventListenerCustom* resetListener = nullptr;
+    if (resetListener)
+        return;
+    resetListener = Director::getInstance()->getEventDispatcher()->addCustomEventListener(Director::EVENT_RESET, [](EventCustom* /*event*/) {
+        resetListener = nullptr;
+        s_captureScreenListener = nullptr;
+        s_captureNodeListener.clear();
+    });
+}
+
 static CaptureScreenCallbackCommand s_captureScreenCommand;
 void captureScreen(const std::function<void(bool, const std::string&)>& afterCaptured, const std::string& filename)
 {
@@ -149,8 +166,9 @@ void captureScreen(const std::function<void(bool, const std::string&)>& afterCap
         CCLOG("Warning: CaptureScreen has been called already, don't call more than once in one frame.");
         return;
     }
+    forgetCapturesOnReset();
     s_captureScreenCommand.init(std::numeric_limits<float>::max());
-    s_captureScreenCommand.func = std::bind(onCaptureScreen, afterCaptured, filename, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+    s_captureScreenCommand.sharedFunc = std::bind(onCaptureScreen, afterCaptured, filename, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
     
     s_captureScreenListener = Director::getInstance()->getEventDispatcher()->addCustomEventListener(Director::EVENT_AFTER_DRAW, [](EventCustom* /*event*/) {
         auto director = Director::getInstance();
@@ -162,7 +180,6 @@ void captureScreen(const std::function<void(bool, const std::string&)>& afterCap
 
 }
 
-static std::unordered_map<Node*, EventListenerCustom*> s_captureNodeListener;
 void captureNode(Node* startNode, std::function<void(Image*)> imageCallback, float scale)
 {
     if (s_captureNodeListener.find(startNode) != s_captureNodeListener.end())
@@ -171,7 +188,10 @@ void captureNode(Node* startNode, std::function<void(Image*)> imageCallback, flo
         return;
     }
 
-    auto callback = [startNode, scale, imageCallback](EventCustom* /*event*/) {
+    forgetCapturesOnReset();
+
+    // The node can be removed from its parent before the frame is drawn.
+    auto callback = [startNode = RefPtr<Node>(startNode), scale, imageCallback](EventCustom* /*event*/) {
         auto director = Director::getInstance();
         auto captureNodeListener = s_captureNodeListener[startNode];
         director->getEventDispatcher()->removeEventListener((EventListener*)(captureNodeListener));
@@ -212,7 +232,8 @@ void captureNode(Node* startNode, std::function<void(Image*)> imageCallback, flo
         }
         Director::getInstance()->getRenderer()->render();
         
-        finalRtx->newImage(imageCallback);
+        // Waiting for the pixels would stop this thread until everything before them is drawn.
+        finalRtx->newImageAsync(imageCallback);
     };
     
     auto listener = Director::getInstance()->getEventDispatcher()->addCustomEventListener(Director::EVENT_BEFORE_DRAW, callback);
@@ -358,6 +379,10 @@ Sprite* createSpriteFromBase64(const char* base64String)
     Texture2D *texture = new (std::nothrow) Texture2D();
     texture->initWithImage(image);
     texture->setAliasTexParameters();
+#if CC_ENABLE_CACHE_TEXTURE_DATA
+    // There is no file it could be loaded from again.
+    VolatileTextureMgr::addImage(texture, image);
+#endif
     image->release();
 
     Sprite* sprite = Sprite::createWithTexture(texture);

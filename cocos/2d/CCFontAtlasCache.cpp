@@ -40,15 +40,15 @@ std::unordered_map<std::string, FontAtlas *> FontAtlasCache::_atlasMap;
 
 void FontAtlasCache::purgeCachedData()
 {
-    auto atlasMapCopy = _atlasMap;
-    for (auto&& atlas : atlasMapCopy)
-    {
-        auto refCount = atlas.second->getReferenceCount();
-        atlas.second->release();
-        if (refCount != 1)
-            atlas.second->purgeTexturesAtlas();
-    }
+    // Labels that are shown get a new atlas from here meanwhile, so the map has to be empty before.
+    auto atlases = std::move(_atlasMap);
     _atlasMap.clear();
+    for (auto&& atlas : atlases)
+    {
+        if (atlas.second->getReferenceCount() != 1)
+            atlas.second->purgeTexturesAtlas();
+        atlas.second->release();
+    }
 }
 
 FontAtlas* FontAtlasCache::getFontAtlasTTF(const _ttfConfig* config)
@@ -233,27 +233,38 @@ FontAtlas* FontAtlasCache::getFontAtlasCharMap(const std::string& charMapFile, i
     return nullptr;
 }
 
+void FontAtlasCache::removeUnusedAtlases()
+{
+    for (auto it = _atlasMap.begin(); it != _atlasMap.end();)
+    {
+        if (it->second->getReferenceCount() > 1)
+        {
+            ++it;
+            continue;
+        }
+        it->second->release();
+        it = _atlasMap.erase(it);
+    }
+}
+
 bool FontAtlasCache::releaseFontAtlas(FontAtlas *atlas)
 {
-    if (nullptr != atlas)
+    if (nullptr == atlas)
+        return false;
+
+    bool isCached = false;
+    for (auto it = _atlasMap.begin(); it != _atlasMap.end(); ++it)
     {
-        for( auto &item: _atlasMap )
-        {
-            if ( item.second == atlas )
-            {
-                if (atlas->getReferenceCount() == 1)
-                {
-                  _atlasMap.erase(item.first);
-                }
-                
-                atlas->release();
-                
-                return true;
-            }
-        }
+        if (it->second != atlas)
+            continue;
+        isCached = true;
+        if (atlas->getReferenceCount() == 1)
+            _atlasMap.erase(it);
+        break;
     }
-    
-    return false;
+    // Its owner has a reference even if the cache was purged since then.
+    atlas->release();
+    return isCached;
 }
 
 void FontAtlasCache::reloadFontAtlasFNT(const std::string& fontFileName, const Rect& imageRect, bool imageRotated)

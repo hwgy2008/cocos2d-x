@@ -34,30 +34,6 @@
 USING_NS_CC;
 using namespace spine;
 
-class SkeletonAnimationCullingFix : public SkeletonAnimation
-{
-public:
-    SkeletonAnimationCullingFix()
-    : SkeletonAnimation()
-    {}
-    
-    virtual void draw(cocos2d::Renderer* renderer, const cocos2d::Mat4& transform, uint32_t transformFlags) override
-    {
-        glDisable(GL_CULL_FACE);
-        SkeletonAnimation::draw(renderer, transform, transformFlags);
-        RenderState::StateBlock::invalidate(cocos2d::RenderState::StateBlock::RS_ALL_ONES);
-    }
-    
-    static SkeletonAnimationCullingFix* createWithFile (const std::string& skeletonDataFile, const std::string& atlasFile, float scale = 1)
-    {
-        SkeletonAnimationCullingFix* node = new SkeletonAnimationCullingFix();
-        spAtlas* atlas = spAtlas_createFromFile(atlasFile.c_str(), 0);
-        node->initWithJsonFile(skeletonDataFile, atlas, scale);
-        node->autorelease();
-        return node;
-    }
-};
-
 ////////////////////////////////////////////////////////////////////////////////
 // Declare Scene3DTestScene
 
@@ -77,8 +53,8 @@ class Scene3DTestScene : public TestCase
 public:
     CREATE_FUNC(Scene3DTestScene);
     
-    bool onTouchBegan(Touch* touch, Event* event) { return true; }
-    void onTouchEnd(Touch*, Event*);
+    bool onTouchBegan(Touch* touch, cocos2d::Event* event) { return true; }
+    void onTouchEnd(Touch*, cocos2d::Event*);
     
 private:
     Scene3DTestScene();
@@ -379,11 +355,6 @@ bool Scene3DTestScene::init()
 void Scene3DTestScene::createWorld3D()
 {
     // create skybox
-    //create and set our custom shader
-    auto shader = GLProgram::createWithFilenames("Sprite3DTest/cube_map.vert",
-                                                 "Sprite3DTest/cube_map.frag");
-    auto state = GLProgramState::create(shader);
-    
     // create the second texture for cylinder
     _textureCube = TextureCube::create("Sprite3DTest/skybox/left.jpg",
                                        "Sprite3DTest/skybox/right.jpg",
@@ -393,14 +364,11 @@ void Scene3DTestScene::createWorld3D()
                                        "Sprite3DTest/skybox/back.jpg");
     //set texture parameters
     Texture2D::TexParams tRepeatParams;
-    tRepeatParams.magFilter = GL_LINEAR;
-    tRepeatParams.minFilter = GL_LINEAR;
-    tRepeatParams.sAddressMode = GL_MIRRORED_REPEAT;
-    tRepeatParams.tAddressMode = GL_MIRRORED_REPEAT;
+    tRepeatParams.magFilter = backend::SamplerFilter::LINEAR;
+    tRepeatParams.minFilter = backend::SamplerFilter::LINEAR;
+    tRepeatParams.sAddressMode = backend::SamplerAddressMode::MIRROR_REPEAT;
+    tRepeatParams.tAddressMode = backend::SamplerAddressMode::MIRROR_REPEAT;
     _textureCube->setTexParameters(tRepeatParams);
-    
-    // pass the texture sampler to our custom shader
-    state->setUniformTexture("u_cubeTex", _textureCube);
     
     // add skybox
     _skyBox = Skybox::create();
@@ -728,7 +696,7 @@ void Scene3DTestScene::createDetailDlg()
     
     // add a spine ffd animation on it
     auto skeletonNode =
-        SkeletonAnimationCullingFix::createWithFile("spine/goblins-pro.json", "spine/goblins.atlas", 1.5f);
+        SkeletonAnimation::createWithJsonFile("spine/goblins-pro.json", "spine/goblins.atlas", 1.5f);
     skeletonNode->setAnimation(0, "walk", true);
     skeletonNode->setSkin("goblin");
     
@@ -888,7 +856,7 @@ void Scene3DTestScene::createDescDlg()
     }
 }
 
-void Scene3DTestScene::onTouchEnd(Touch* touch, Event* event)
+void Scene3DTestScene::onTouchEnd(Touch* touch, cocos2d::Event* event)
 {
     auto location = touch->getLocation();
     auto camera = _gameCameras[CAMERA_WORLD_3D_SCENE];

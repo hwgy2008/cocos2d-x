@@ -21,17 +21,17 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
  ****************************************************************************/
- 
+
+
 #pragma once
 
 #include "Macros.h"
 #include "Types.h"
+#include "DeviceResource.h"
+#include "Handle.h"
 #include "base/CCRef.h"
 
-namespace cocos2d {
-    class MeshVertexData;
-    class MeshIndexData;
-}
+#include <vector>
 
 CC_BACKEND_BEGIN
 
@@ -43,32 +43,39 @@ CC_BACKEND_BEGIN
 /**
  * @brief Used to store vertex and index data data.
  */
-class Buffer : public cocos2d::Ref
+class CC_DLL Buffer : public cocos2d::Ref, private DeviceResource
 {
 public:
     /**
-     * @brief Update buffer data
+     * @brief Update buffer data. The data is copied, it can be changed or freed right after the call.
      * @param data Specifies a pointer to data that will be copied into the data store for initialization.
      * @param size Specifies the size in bytes of the data store region being replaced.
      * @see `updateSubData(void* data, unsigned int offset, unsigned int size)`
      */
-    virtual void updateData(void* data, std::size_t size) = 0;
-    
+    void updateData(void* data, std::size_t size);
+
     /**
-     * @brief Update buffer sub-region data
+     * @brief Update buffer sub-region data. The data is copied, it can be changed or freed right after the call.
      * @param data Specifies a pointer to the new data that will be copied into the data store.
      * @param offset Specifies the offset into the buffer object's data store where data replacement will begin, measured in bytes.
      * @param size Specifies the size in bytes of the data store region being replaced.
      * @see `updateData(void* data, unsigned int size)`
      */
-    virtual void updateSubData(void* data, std::size_t offset, std::size_t size) = 0;
+    void updateSubData(void* data, std::size_t offset, std::size_t size);
+
+    /**
+     * Same as updateData without the copy: the caller writes the new content into the returned memory.
+     * @param size Specifies the size in bytes of the new content.
+     * @return Memory to fill completely before calling any other backend function, nullptr if memory is exhausted.
+     */
+    void* replaceData(std::size_t size);
 
     /**
      * By default, static buffer data will automatically stored when it comes to foreground.
      * This function is used to indicate whether external data needs to be used to update the buffer instead of using the default stored data.
      * @param needDefaultStoredData Specifies whether to use the default stored data.
      */
-    virtual void usingDefaultStoredData(bool needDefaultStoredData) = 0;
+    void usingDefaultStoredData(bool needDefaultStoredData);
 
     /**
      * Get buffer size in bytes.
@@ -76,23 +83,34 @@ public:
      */
     std::size_t getSize() const { return _size; }
 
-protected:
-    /**
-     * @param size Specifies the size in bytes of the buffer object's new data store.
-     * @param type Specifies the target buffer object. The symbolic constant must be BufferType::VERTEX or BufferType::INDEX.
-     * @param usage Specifies the expected usage pattern of the data store. The symbolic constant must be GL_STREAM_DRAW, GL_STATIC_DRAW, or GL_DYNAMIC_DRAW.
-     */
-    Buffer(std::size_t size, BufferType type, BufferUsage usage)
-    : _usage(usage)
-    , _type(type)
-    , _size(size)
-    {}
-    
-    virtual ~Buffer() = default;
-    
-    BufferUsage _usage = BufferUsage::DYNAMIC; ///< Buffer usage.
-    BufferType _type = BufferType::VERTEX; ///< Buffer type.
-    std::size_t _size = 0; ///< buffer size in bytes.
+    /** Bytes given to the last updateData() or replaceData(). Partial updates have to stay inside of them. */
+    std::size_t getContentSize() const { return _allocated; }
+
+    /// True after the content was lost, with the graphics context or for lack of memory, until updateData provides it again.
+    bool isContentLost() const { return _contentLost; }
+
+    /// Names the buffer in recorded commands.
+    BufferHandle getHandle() const { return _handle; }
+
+private:
+    friend class Device;
+    Buffer(std::size_t size, BufferType type, BufferUsage usage);
+    virtual ~Buffer();
+
+    void recordCreate();
+    bool recordUpdate(const void* data, std::size_t offset, std::size_t size, bool replaceAll); // false if it is lost
+    void restoreAfterContextLoss() override;
+    std::string describe() const override;
+    void storeForRestore(const void* data, std::size_t offset, std::size_t size);
+
+    BufferHandle _handle;
+    BufferUsage _usage;
+    BufferType _type;
+    std::size_t _size;          ///< Capacity in bytes.
+    std::size_t _allocated = 0; ///< Bytes defined by the last full update.
+    bool _needDefaultStoredData = true;
+    bool _contentLost = false;
+    std::vector<char> _stored;  ///< Content of a static buffer, only kept where the graphics context can be lost.
 };
 
 // end of _backend group

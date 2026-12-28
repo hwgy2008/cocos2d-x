@@ -43,6 +43,7 @@ class Font;
 class EventCustom;
 class EventListenerCustom;
 class FontFreeType;
+class Label;
 
 struct FontLetterDefinition
 {
@@ -90,11 +91,6 @@ public:
     Texture2D* getTexture(int slot);
     const Font* getFont() const { return _font; }
 
-    /** listen the event that renderer was recreated on Android/WP8
-     It only has effect on Android and WP8.
-     */
-    void listenRendererRecreated(EventCustom *event);
-    
     /** Removes textures atlas.
      It will purge the textures atlas and if multiple texture exist in the FontAtlas.
      */
@@ -121,9 +117,18 @@ protected:
 
     void findNewCharacters(const std::u32string& u32Text, std::unordered_map<unsigned int, unsigned int>& charCodeMap);
 
+    /** Finds the codes the font uses for characters. */
+    void convertCharacters(const std::u32string& u32Text, std::unordered_map<unsigned int, unsigned int>& charCodeMap);
+
     void conversionU32TOGB2312(const std::u32string& u32Text, std::unordered_map<unsigned int, unsigned int>& charCodeMap);
 
     void initTextureWithZeros(Texture2D *texture);
+
+    /** Adds an empty texture for glyphs. */
+    void addPage(int page);
+
+    /** Uploads the glyphs again after the graphics context was lost. */
+    void restorePage(int page);
 
     /**
      * Scale each font letter by scaleFactor.
@@ -133,6 +138,9 @@ protected:
     void scaleFontLetterDefinition(float scaleFactor);
     
     void updateTextureContent(backend::PixelFormat format, int startY);
+
+    /** Uploads the rows from startY to endY. `pageData` begins with the first row of the page. */
+    void uploadRows(int page, const unsigned char* pageData, int startY, int endY);
 
     std::unordered_map<ssize_t, Texture2D*> _atlasTextures;
     std::unordered_map<char32_t, FontLetterDefinition> _letterDefinitions;
@@ -153,9 +161,12 @@ protected:
     int _letterEdgeExtend = 0;
 
     int _fontAscender = 0;
-    EventListenerCustom* _rendererRecreatedListener = nullptr;
     bool _antialiasEnabled = true;
     int _currLineHeight = 0;
+
+    // The labels that use it, in the order in which they began to.
+    Label* _firstLabel = nullptr;
+    Label* _lastLabel = nullptr;
 
     friend class Label;
 };

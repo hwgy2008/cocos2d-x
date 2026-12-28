@@ -24,7 +24,6 @@ THE SOFTWARE.
  ****************************************************************************/
 package org.cocos2dx.lib;
 
-import android.app.Activity;
 import android.content.Context;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
@@ -33,8 +32,15 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+
+import javax.microedition.khronos.egl.EGL10;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLDisplay;
+import javax.microedition.khronos.egl.EGLSurface;
 
 public class Cocos2dxGLSurfaceView extends GLSurfaceView {
     // ===========================================================
@@ -61,6 +67,17 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
 
     private boolean mSoftKeyboardShown = false;
     private boolean mMultipleTouchEnabled = true;
+
+    // Rendering can happen on a thread of its own. The window belongs to that thread then, and the thread of
+    // GLSurfaceView, which runs the game, gets a surface that is never shown.
+    private boolean mUsesRenderThread = false;
+    private boolean mIsRenderThreadDecided = false;
+    private boolean mHasCustomEGL = false;
+    private boolean mHasConfigChooser = false;
+    private int mContextClientVersion = 2;
+    private int mWindowConfigId = 0;
+    private static int sLastWindowOwner = 0;
+    private final int mWindowOwner = ++sLastWindowOwner; // Names this view, always on the UI thread.
 
     public boolean isSoftKeyboardShown() {
         return mSoftKeyboardShown;
@@ -96,6 +113,7 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
 
     protected void initView() {
         this.setEGLContextClientVersion(2);
+        super.setEGLWindowSurfaceFactory(new WindowSurfaceFactory());
         this.setFocusableInTouchMode(true);
 
         Cocos2dxGLSurfaceView.mCocos2dxGLSurfaceView = this;
@@ -155,7 +173,36 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
 
     public void setCocos2dxRenderer(final Cocos2dxRenderer renderer) {
         this.mCocos2dxRenderer = renderer;
+        if (!mHasConfigChooser) {
+            this.setEGLConfigChooser(true); // what GLSurfaceView would use
+        }
         this.setRenderer(this.mCocos2dxRenderer);
+    }
+
+    @Override
+    public void setEGLConfigChooser(final EGLConfigChooser configChooser) {
+        mHasConfigChooser = true;
+        super.setEGLConfigChooser(new WindowConfigChooser(configChooser));
+    }
+
+    @Override
+    public void setEGLContextClientVersion(final int version) {
+        mContextClientVersion = version;
+        super.setEGLContextClientVersion(version);
+    }
+
+    /** Rendering stays on the thread of this view when a custom factory is set. */
+    @Override
+    public void setEGLContextFactory(final EGLContextFactory factory) {
+        mHasCustomEGL = true;
+        super.setEGLContextFactory(factory);
+    }
+
+    /** Rendering stays on the thread of this view when a custom factory is set. */
+    @Override
+    public void setEGLWindowSurfaceFactory(final EGLWindowSurfaceFactory factory) {
+        mHasCustomEGL = true;
+        super.setEGLWindowSurfaceFactory(factory);
     }
 
     private String getContentText() {
@@ -190,6 +237,16 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
         });
     }
 
+    /** Call it when the system has little memory left. */
+    public void onLowMemory() {
+        this.queueEvent(new Runnable() {
+            @Override
+            public void run() {
+                Cocos2dxGLSurfaceView.this.mCocos2dxRenderer.handleLowMemory();
+            }
+        });
+    }
+
     @Override
     public void onPause() {
         this.queueEvent(new Runnable() {
@@ -212,8 +269,8 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
 
         if (mSoftKeyboardShown){
             InputMethodManager imm = (InputMethodManager)this.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            View view = ((Activity)this.getContext()).getCurrentFocus();
-            imm.hideSoftInputFromWindow(view.getWindowToken(),0);
+            // All views of a window have the same token. There may be no view with the focus.
+            imm.hideSoftInputFromWindow(this.getWindowToken(), 0);
             this.requestFocus();
             mSoftKeyboardShown = false;
         }
@@ -471,5 +528,68 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
         }
         sb.append("]");
         Log.d(Cocos2dxGLSurfaceView.TAG, sb.toString());
+    }
+
+    private static native boolean nativeUsesRenderThread();
+    private static native void nativeSetWindow(final Surface surface, final int owner, final int configId, final int clientVersion);
+    private static native void nativeRemoveWindow(final int owner);
+
+    /** Lets the given chooser decide about the window and picks another config when this view does not show it. */
+    private class WindowConfigChooser implements EGLConfigChooser {
+        private static final int EGL_OPENGL_ES2_BIT = 0x04;
+        private final EGLConfigChooser mWindowChooser;
+
+        WindowConfigChooser(final EGLConfigChooser windowChooser) {
+            mWindowChooser = windowChooser;
+        }
+
+        @Override
+        public EGLConfig chooseConfig(final EGL10 egl, final EGLDisplay display) {
+            final EGLConfig windowConfig = mWindowChooser.chooseConfig(egl, display);
+            if (!mIsRenderThreadDecided) {
+                mIsRenderThreadDecided = true;
+                mUsesRenderThread = !mHasCustomEGL && windowConfig != null && nativeUsesRenderThread();
+            }
+            if (!mUsesRenderThread) {
+                return windowConfig;
+            }
+
+            final int[] value = new int[1];
+            final int[] attributes = {EGL10.EGL_SURFACE_TYPE, EGL10.EGL_PBUFFER_BIT, EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL10.EGL_NONE};
+            final EGLConfig[] placeholder = new EGLConfig[1];
+            if (!egl.eglGetConfigAttrib(display, windowConfig, EGL10.EGL_CONFIG_ID, value)
+                || !egl.eglChooseConfig(display, attributes, placeholder, 1, new int[1]) || placeholder[0] == null) {
+                Log.w(TAG, "no config for a hidden surface, rendering stays on this thread");
+                mUsesRenderThread = false;
+                return windowConfig;
+            }
+            mWindowConfigId = value[0];
+            return placeholder[0];
+        }
+    }
+
+    private class WindowSurfaceFactory implements EGLWindowSurfaceFactory {
+        @Override
+        public EGLSurface createWindowSurface(final EGL10 egl, final EGLDisplay display, final EGLConfig config, final Object nativeWindow) {
+            if (mUsesRenderThread) {
+                nativeSetWindow(((SurfaceHolder) nativeWindow).getSurface(), mWindowOwner, mWindowConfigId, mContextClientVersion);
+                return egl.eglCreatePbufferSurface(display, config, new int[] {EGL10.EGL_WIDTH, 1, EGL10.EGL_HEIGHT, 1, EGL10.EGL_NONE});
+            }
+            try {
+                return egl.eglCreateWindowSurface(display, config, nativeWindow, null);
+            } catch (IllegalArgumentException e) {
+                // The window can be gone before surfaceDestroyed is delivered. The next one will be announced.
+                Log.e(TAG, "eglCreateWindowSurface", e);
+                return null;
+            }
+        }
+
+        @Override
+        public void destroySurface(final EGL10 egl, final EGLDisplay display, final EGLSurface surface) {
+            if (mUsesRenderThread) {
+                nativeRemoveWindow(mWindowOwner); // returns when the render thread has let go of the window
+            }
+            egl.eglDestroySurface(display, surface);
+        }
     }
 }

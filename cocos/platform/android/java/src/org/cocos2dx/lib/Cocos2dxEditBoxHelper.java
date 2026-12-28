@@ -130,10 +130,12 @@ public class Cocos2dxEditBoxHelper {
                     public void afterTextChanged(final Editable s) {
                         if (!editBox.getChangedTextProgrammatically()) {
                             if ((Boolean) editBox.getTag()) {
+                                // The UI thread goes on changing it.
+                                final String text = s.toString();
                                 mCocos2dxActivity.runOnGLThread(new Runnable() {
                                     @Override
                                     public void run() {
-                                        Cocos2dxEditBoxHelper.__editBoxEditingChanged(index, s.toString());
+                                        Cocos2dxEditBoxHelper.__editBoxEditingChanged(index, text);
                                     }
 
                                 });
@@ -152,10 +154,11 @@ public class Cocos2dxEditBoxHelper {
                         editBox.setTag(true);
                         editBox.setChangedTextProgrammatically(false);
                         if (hasFocus) {
+                            // Set here and not on the other thread, which can be late enough to overwrite what ended the editing.
+                            editBox.endAction = Cocos2dxEditBox.kEndActionUnknown;
                             mCocos2dxActivity.runOnGLThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    editBox.endAction = Cocos2dxEditBox.kEndActionUnknown;
                                     Cocos2dxEditBoxHelper.__editBoxEditingDidBegin(index);
                                 }
                             });
@@ -168,10 +171,10 @@ public class Cocos2dxEditBoxHelper {
                             // Note that we must to copy a string to prevent string content is modified
                             // on UI thread while 's.toString' is invoked at the same time.
                             final String text = new String(editBox.getText().toString());
+                            final int action = editBox.endAction;
                             mCocos2dxActivity.runOnGLThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    int action = editBox.endAction;
                                     Cocos2dxEditBoxHelper.__editBoxEditingDidEnd(index, text, action);
                                 }
                             });

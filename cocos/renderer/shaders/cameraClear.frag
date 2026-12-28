@@ -23,7 +23,7 @@
  ****************************************************************************/
  
 
-const char * cameraClear_frag = R"(
+const char* cameraClear_frag = R"(
 
 #ifdef GL_ES
 varying mediump vec2 v_texCoord;

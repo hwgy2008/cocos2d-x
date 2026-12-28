@@ -1,12 +1,14 @@
 apply plugin: 'com.android.application'
 
 android {
+    namespace 'org.cocos2dx.performance_tests'
     compileSdkVersion PROP_COMPILE_SDK_VERSION.toInteger()
+    ndkVersion PROP_NDK_VERSION
 
     defaultConfig {
         applicationId "org.cocos2dx.performance_tests"
-        minSdkVersion PROP_MIN_SDK_VERSION
-        targetSdkVersion PROP_TARGET_SDK_VERSION
+        minSdkVersion PROP_MIN_SDK_VERSION.toInteger()
+        targetSdkVersion PROP_TARGET_SDK_VERSION.toInteger()
         versionCode 1
         versionName "1.0"
 
@@ -53,7 +55,6 @@ android {
         release {
             debuggable false
             jniDebuggable false
-            renderscriptDebuggable false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -71,7 +72,6 @@ android {
         debug {
             debuggable true
             jniDebuggable true
-            renderscriptDebuggable true
             externalNativeBuild {
                 ndkBuild {
                     arguments 'NDK_DEBUG=1'

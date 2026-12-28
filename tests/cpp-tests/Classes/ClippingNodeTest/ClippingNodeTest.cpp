@@ -757,6 +757,7 @@ void RawStencilBufferTestAlphaTest::setup()
         auto programState = new backend::ProgramState(program);
         programState->setUniform(programState->getUniformLocation("u_alpha_value"), &_alphaThreshold, sizeof(_alphaThreshold));
         _spritesStencil.at(i)->setProgramState(programState);
+        programState->release();
     }
 }
 //@implementation RawStencilBufferTest4

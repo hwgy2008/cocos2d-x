@@ -99,8 +99,60 @@ public:
     /**Get the model view matrix.*/
     const Mat4& getModelView() const { return _mv; }
     
+    /** What the texture holds. */
+    enum class TextureContent : uint8_t
+    {
+        COLOR,
+        TEXT,    ///< Glyphs, in the alpha channel.
+        OUTLINE, ///< Glyphs and, in the red channel, the same with an outline. Only the outline is drawn.
+        SHADOW   ///< The same. All of it is drawn.
+    };
+    /**
+     * Draws glyphs instead of an image. Only possible if Renderer::canBatchText().
+     * @param tint Is multiplied with the color of the vertices, in whole numbers from 0 to 255.
+     * @js NA
+     * @lua NA
+     */
+    void setTextureContent(TextureContent content, const Color4B& tint)
+    {
+        if (_textureContent == content && _tint == tint)
+            return;
+        _textureContent = content;
+        _tint = tint;
+        setChanged();
+    }
+    TextureContent getTextureContent() const { return _textureContent; }
+    const Color4B& getTint() const { return _tint; }
+
+    /**
+     * Lets the renderer reuse the triangles of the last frame without looking at them.
+     * @param revision A number no other content has, and that changes with every change of the vertices or indices. 0, the
+     * default, if somebody can change them unnoticed. They are compared then.
+     * @js NA
+     * @lua NA
+     */
+    void setContentRevision(uint64_t revision)
+    {
+        if (_contentRevision == revision)
+            return;
+        _contentRevision = revision;
+        setChanged();
+    }
+    uint64_t getContentRevision() const { return _contentRevision; }
+    /** Changes with everything the triangles are drawn with, except for content whose revision is 0. No other command has the same. */
+    uint64_t getRevision() const { return _revision; }
+    /** Whether that did not happen for some frames, so it is likely to stay as it is. */
+    bool isStill() const { return _stillFrames >= 3; }
+
     /** update material ID */
     void updateMaterialID();
+
+    /**
+     * Sets the layout of the vertices of all triangle commands, V3F_C4B_T2F. Attributes that were added before stay.
+     * @js NA
+     * @lua NA
+     */
+    static void setVertexLayout(backend::ProgramState* programState);
   
 protected:
     /**Generate the material ID by textureID, glProgramState, and blend function.*/
@@ -109,12 +161,25 @@ protected:
     /**Generated material id.*/
     uint32_t _materialID = 0;
 
+    void setChanged()
+    {
+        _revision = ++s_lastRevision;
+        _stillFrames = 0;
+    }
+    static uint64_t s_lastRevision;
+
     /**Rendered triangles.*/
     Triangles _triangles;
+    // The renderer needs these together with the triangles, so they are next to each other in memory.
+    unsigned int _stillFrames = 0; ///< So often init() got the same.
+    uint64_t _revision = 0;
+    uint64_t _contentRevision = 0;
     /**Model view matrix when rendering the triangles.*/
     Mat4 _mv;
 
     uint8_t _alphaTextureID = 0; // ANDROID ETC1 ALPHA supports.
+    TextureContent _textureContent = TextureContent::COLOR;
+    Color4B _tint = Color4B(255, 255, 255, 255); // The constant may not be initialized yet.
 
     // Cached value to determine to generate material id or not.
     BlendFunc _blendType = BlendFunc::DISABLE;

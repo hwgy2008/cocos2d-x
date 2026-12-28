@@ -50,7 +50,11 @@ namespace spine {
 		void deallocateVertices(uint32_t numVertices);
 		unsigned short* allocateIndices(uint32_t numIndices);
 		void deallocateIndices(uint32_t numVertices);
-		cocos2d::TrianglesCommand* addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const cocos2d::TrianglesCommand::Triangles& triangles, const cocos2d::Mat4& mv, uint32_t flags);
+		/// Without a program state, the one of the batch is used. Another one has to come from createProgramState().
+		cocos2d::TrianglesCommand* addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const cocos2d::TrianglesCommand::Triangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, cocos2d::backend::ProgramState* programState = nullptr);
+
+		/// Returns a copy of a program state that draws the vertices of the batch with a texture. The caller has to release it.
+		static cocos2d::backend::ProgramState* createProgramState(const cocos2d::backend::ProgramState& source, cocos2d::Texture2D* texture);
         
     protected:
         SkeletonBatch ();
@@ -68,6 +72,7 @@ namespace spine {
 		// pool of commands
 		std::vector<cocos2d::TrianglesCommand*>             _commandsPool;
 		uint32_t                                            _nextFreeCommand;
+		std::vector<cocos2d::TrianglesCommand*>             _commandsWithOtherStates; // Of this frame.
 		
 		// pool of vertices
 		std::vector<cocos2d::V3F_C4B_T2F>                   _vertices;

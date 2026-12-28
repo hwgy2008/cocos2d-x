@@ -9,7 +9,7 @@ uniform sampler2D tex0;
 uniform sampler2D tex1;
 uniform vec2 u_screenSize;
 uniform vec4 u_Time;
-uniform vec4 u_CosTime
+uniform vec4 u_CosTime;
 
 void main(void)
 {
@@ -26,7 +26,7 @@ void main(void)
     float r = sqrt(dot(p,p));
 
     uv.x = r - u_Time[2];
-    uv.y = sin(a*10.0 + 2.0*u_CosTime[0];
+    uv.y = sin(a*10.0 + 2.0*u_CosTime[0]);
 
     vec3 col =  (.5+.5*uv.y)*texture2D(tex0,uv).xyz;
 

@@ -55,14 +55,10 @@ TextureAtlas::~TextureAtlas()
 {
     CCLOGINFO("deallocing TextureAtlas: %p", this);
 
-    CC_SAFE_FREE(_quads);
-    CC_SAFE_FREE(_indices);
+    Renderer::freeAfterRendering(_quads);
+    Renderer::freeAfterRendering(_indices);
 
     CC_SAFE_RELEASE(_texture);
-    
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_rendererRecreatedListener);
-#endif
 }
 
 size_t TextureAtlas::getTotalQuads() const
@@ -90,13 +86,36 @@ void TextureAtlas::setTexture(Texture2D * var)
 V3F_C4B_T2F_Quad* TextureAtlas::getQuads()
 {
     //if someone accesses the quads directly, presume that changes will be made
-    _dirty = true;
+    _isExposed = true;
+    return changeQuads();
+}
+
+V3F_C4B_T2F_Quad* TextureAtlas::changeQuads()
+{
+    setDirty(true);
     return _quads;
+}
+
+uint64_t TextureAtlas::getRevision()
+{
+    if (_isExposed)
+        setDirty(true);
+    return _revision;
+}
+
+void TextureAtlas::setDirty(bool bDirty)
+{
+    // Counted over all atlases, so that a revision names the content of one of them.
+    static uint64_t lastRevision = 0;
+    _dirty = bDirty;
+    if (bDirty)
+        _revision = ++lastRevision;
 }
 
 void TextureAtlas::setQuads(V3F_C4B_T2F_Quad* quads)
 {
     _quads = quads;
+    setDirty(true);
 }
 
 // TextureAtlas - alloc & init
@@ -176,7 +195,7 @@ bool TextureAtlas::initWithTexture(Texture2D *texture, ssize_t capacity)
     
     this->setupIndices();
 
-    _dirty = true;
+    setDirty(true);
 
     return true;
 }
@@ -216,7 +235,7 @@ void TextureAtlas::updateQuad(V3F_C4B_T2F_Quad *quad, ssize_t index)
     _quads[index] = *quad;    
 
 
-    _dirty = true;
+    setDirty(true);
 
 }
 
@@ -240,7 +259,7 @@ void TextureAtlas::insertQuad(V3F_C4B_T2F_Quad *quad, ssize_t index)
     _quads[index] = *quad;
 
 
-    _dirty = true;
+    setDirty(true);
 
 }
 
@@ -272,7 +291,7 @@ void TextureAtlas::insertQuads(V3F_C4B_T2F_Quad* quads, ssize_t index, ssize_t a
         j++;
     }
 
-    _dirty = true;
+    setDirty(true);
 }
 
 void TextureAtlas::insertQuadFromIndex(ssize_t oldIndex, ssize_t newIndex)
@@ -301,7 +320,7 @@ void TextureAtlas::insertQuadFromIndex(ssize_t oldIndex, ssize_t newIndex)
     _quads[newIndex] = quadsBackup;
 
 
-    _dirty = true;
+    setDirty(true);
 }
 
 void TextureAtlas::removeQuadAtIndex(ssize_t index)
@@ -320,7 +339,7 @@ void TextureAtlas::removeQuadAtIndex(ssize_t index)
     _totalQuads--;
 
 
-    _dirty = true;
+    setDirty(true);
 }
 
 void TextureAtlas::removeQuadsAtIndex(ssize_t index, ssize_t amount)
@@ -336,12 +355,13 @@ void TextureAtlas::removeQuadsAtIndex(ssize_t index, ssize_t amount)
         memmove( &_quads[index], &_quads[index+amount], sizeof(_quads[0]) * remaining );
     }
 
-    _dirty = true;
+    setDirty(true);
 }
 
 void TextureAtlas::removeAllQuads()
 {
     _totalQuads = 0;
+    setDirty(true);
 }
 
 // TextureAtlas - Resize
@@ -376,11 +396,14 @@ bool TextureAtlas::resizeCapacity(ssize_t newCapacity)
     }
     else
     {
-        tmpQuads = (V3F_C4B_T2F_Quad*)realloc(_quads, new_quads_size);
-        if (tmpQuads != nullptr && _capacity > oldCapacity)
+        tmpQuads = (V3F_C4B_T2F_Quad*)malloc(new_quads_size);
+        if (tmpQuads != nullptr)
         {
-            memset(tmpQuads + oldCapacity, 0, (_capacity - oldCapacity)*_quads_size);
+            memcpy(tmpQuads, _quads, MIN(oldCapacity, _capacity) * _quads_size);
+            if (_capacity > oldCapacity)
+                memset(tmpQuads + oldCapacity, 0, (_capacity - oldCapacity)*_quads_size);
         }
+        Renderer::freeAfterRendering(_quads);
         _quads = nullptr;
     }
 
@@ -397,11 +420,9 @@ bool TextureAtlas::resizeCapacity(ssize_t newCapacity)
     }
     else
     {
-        tmpIndices = (uint16_t*)realloc(_indices, new_size);
-        if (tmpIndices != nullptr && _capacity > oldCapacity)
-        {
-            memset(tmpIndices + oldCapacity, 0, (_capacity - oldCapacity) * 6 * _indices_size);
-        }
+        // setupIndices() fills it.
+        tmpIndices = (uint16_t*)malloc(new_size);
+        Renderer::freeAfterRendering(_indices);
         _indices = nullptr;
     }
 
@@ -420,7 +441,7 @@ bool TextureAtlas::resizeCapacity(ssize_t newCapacity)
 
     setupIndices();
 
-    _dirty = true;
+    setDirty(true);
 
     return true;
 }
@@ -430,6 +451,7 @@ void TextureAtlas::increaseTotalQuadsWith(ssize_t amount)
 {
     CCASSERT(amount>=0, "amount >= 0");
     _totalQuads += amount;
+    setDirty(true);
 }
 
 void TextureAtlas::moveQuadsFromIndex(ssize_t oldIndex, ssize_t amount, ssize_t newIndex)
@@ -461,7 +483,7 @@ void TextureAtlas::moveQuadsFromIndex(ssize_t oldIndex, ssize_t amount, ssize_t 
 
     free(tempQuads);
 
-    _dirty = true;
+    setDirty(true);
 }
 
 void TextureAtlas::moveQuadsFromIndex(ssize_t index, ssize_t newIndex)
@@ -470,6 +492,7 @@ void TextureAtlas::moveQuadsFromIndex(ssize_t index, ssize_t newIndex)
     CCASSERT(newIndex + (_totalQuads - index) <= _capacity, "moveQuadsFromIndex move is out of bounds");
 
     memmove(_quads + newIndex,_quads + index, (_totalQuads - index) * sizeof(_quads[0]));
+    setDirty(true);
 }
 
 void TextureAtlas::fillWithEmptyQuadsFromIndex(ssize_t index, ssize_t amount)
@@ -483,6 +506,7 @@ void TextureAtlas::fillWithEmptyQuadsFromIndex(ssize_t index, ssize_t amount)
     {
         _quads[i] = quad;
     }
+    setDirty(true);
 }
 
 NS_CC_END

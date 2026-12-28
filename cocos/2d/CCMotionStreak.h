@@ -26,6 +26,7 @@ THE SOFTWARE.
 ****************************************************************************/
 #pragma once
 
+#include <vector>
 #include "base/CCProtocols.h"
 #include "2d/CCNode.h"
 #include "renderer/CCCustomCommand.h"
@@ -45,6 +46,9 @@ class Texture2D;
 class CC_DLL MotionStreak : public Node, public TextureProtocol
 {
 public:
+    /** Set the program this node is drawn with. It has to use the attributes and uniforms of the default one. */
+    virtual void setProgramState(backend::ProgramState* programState) override;
+
     /** Creates and initializes a motion streak with fade in seconds, minimum segments, stroke's width, color, texture filename.
      *
      * @param timeToFade The fade time, in seconds.
@@ -180,6 +184,7 @@ protected:
 
     Vec2* _vertices = nullptr;
     uint8_t* _colorPointer = nullptr;
+    std::vector<V2F_C4B_T2F> _vertexData; ///< The arrays above in the order the shader reads them.
     Tex2F* _texCoords = nullptr;
     unsigned int _vertexCount = 0;
     

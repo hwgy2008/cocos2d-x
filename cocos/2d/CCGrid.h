@@ -149,14 +149,8 @@ protected:
 
     GroupCommand _groupCommand;
     CustomCommand _drawCommand;
-    CallbackCommand _beforeDrawCommand;
-    CallbackCommand _afterDrawCommand;
     CallbackCommand _beforeBlitCommand;
     CallbackCommand _afterBlitCommand;
-    RenderTargetFlag _oldRenderTargetFlag;
-    Texture2D* _oldColorAttachment = nullptr;
-    Texture2D* _oldDepthAttachment = nullptr;
-    Texture2D* _oldStencilAttachment = nullptr;
     
     backend::UniformLocation _mvpMatrixLocation;
     backend::UniformLocation _textureLocation;

@@ -107,6 +107,18 @@ public:
      * @return Is true if supports ETC Texture Compressed.
      */
     bool supportsETC() const;
+
+    /** Whether or not ETC2 Texture Compressed is supported. All devices with OpenGL ES 3 do.
+     *
+     * @return Is true if supports ETC2 Texture Compressed.
+     */
+    bool supportsETC2() const;
+
+    /** Whether or not ASTC Texture Compressed is supported.
+     *
+     * @return Is true if supports ASTC Texture Compressed.
+     */
+    bool supportsASTC() const;
     
     /** Whether or not S3TC Texture Compressed is supported.
      *
@@ -246,6 +258,8 @@ protected:
     int             _maxModelviewStackDepth;
     bool            _supportsPVRTC;
     bool            _supportsETC1;
+    bool            _supportsETC2 = false;
+    bool            _supportsASTC = false;
     bool            _supportsS3TC;
     bool            _supportsATITC;
     bool            _supportsNPOT;

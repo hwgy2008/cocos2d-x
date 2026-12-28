@@ -109,6 +109,7 @@ private:
 	float _softness;
 	Bone *_target;
 	bool _active;
+	bool _posesChild; // False if the child bone was posed after its parent already, by another constraint.
 };
 }
 

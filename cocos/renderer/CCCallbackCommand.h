@@ -24,6 +24,11 @@
 #pragma once
 
 #include "renderer/CCRenderCommand.h"
+#include "renderer/backend/NativeRenderContext.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
 
 /**
  * @addtogroup renderer
@@ -31,6 +36,12 @@
  */
 
 NS_CC_BEGIN
+
+namespace backend
+{
+    class Buffer;
+    class TextureBackend;
+}
 
 /**
 Callback command is used to invoke a callback function when this command is
@@ -68,6 +79,39 @@ public:
      * A callback function to do with the image after capture from the color buffer.
      */
     std::function<void(const unsigned char*, int, int)> func;
+    /** The same for a callback that keeps the pixels instead of copying them. `func` is not called if this is set. */
+    std::function<void(const std::shared_ptr<void>&, int, int)> sharedFunc;
+};
+
+/**
+ * Runs code that calls OpenGL or Metal directly, in order with the surrounding draws.
+ *
+ * The code runs on the render thread: capture values, not `this`, and do not touch nodes, Director or anything else
+ * the main thread uses. It may change any graphics state; the engine restores what it needs afterwards.
+ */
+class CC_DLL NativeRenderCommand : public RenderCommand
+{
+public:
+    using Function = std::function<void(const backend::NativeRenderContext&)>;
+
+    NativeRenderCommand();
+
+    /**
+     * @param globalZOrder The global order of command, used for rendercommand sorting.
+     * @param textures, buffers Objects the code uses, in the order NativeRenderContext numbers them. The engine keeps
+     *                          them alive until the code has run.
+     * @param execute Called once for every time the command is added to the renderer.
+     */
+    void init(float globalZOrder, const std::vector<backend::TextureBackend*>& textures, const std::vector<backend::Buffer*>& buffers, const Function& execute);
+
+    const std::vector<backend::TextureBackend*>& getTextures() const { return _textures; }
+    const std::vector<backend::Buffer*>& getBuffers() const { return _buffers; }
+    const Function& getFunction() const { return _execute; }
+
+private:
+    std::vector<backend::TextureBackend*> _textures; // weak: the renderer retains them when the command is recorded
+    std::vector<backend::Buffer*> _buffers;
+    Function _execute;
 };
 
 NS_CC_END

@@ -1,3 +1,4 @@
+// @vertex position_vert
 
 uniform vec2 center;
 uniform vec2 resolution;

@@ -1,0 +1,12 @@
+Console/ConsoleUploadFile( #\d+)?$	shows live text
+Renderer/SpriteCreation( #\d+)?$	shows measured time
+Bugs/Bug14327Layer( #\d+)?$	shows the real time
+TextureCache/TextureCacheTest( #\d+)?$	shows how far loading has come
+TextureCache/TextureCacheUnbindTest( #\d+)?$	shows a texture once it is loaded
+EventDispatcher/Issue4129( #\d+)?$	writes a line when the app comes back
+Node: Sprite/SpriteFramesFromFileContent( #\d+)?$	makes a texture from an image itself, so it has to upload it again itself
+Node: Sprite/SpritePolygonFromFileContent( #\d+)?$	makes a texture from an image itself, so it has to upload it again itself
+Node: Sprite3D/Sprite3DEffectTest( #\d+)?$	takes the texture out of the cache; on Android it sets a new material when the app comes back
+FileUtils/Test(IsFileExist|IsDirectoryExist|FileFuncs|WriteString|WriteData)Async( #\d+)?$	shows how far the file operations have come
+Texture2D/TextureAsync( #\d+)?$	shows how far loading has come
+Workload/Streaming$	shows how far loading has come

@@ -940,6 +940,8 @@ local function TextureAsync()
     local ret = createTestLayer("Texture Async Load",
                                 "Textures should load while an animation is being run")
     local m_nImageOffset = 0
+    -- The page can be left before all images are loaded.
+    local isShown = true
 
     local size =cc.Director:getInstance():getWinSize()
 
@@ -954,6 +956,9 @@ local function TextureAsync()
     label:runAction(cc.RepeatForever:create(seq))
 
     local function imageLoaded(texture)
+        if not isShown then
+            return
+        end
         local director = cc.Director:getInstance()
 
         local sprite = cc.Sprite:createWithTexture(texture)
@@ -993,6 +998,7 @@ local function TextureAsync()
         if event == "enter" then
             ret:scheduleUpdateWithPriorityLua(loadImages,0)
         elseif event == "exit" then
+            isShown = false
             ret:unscheduleUpdate()
             cc.Director:getInstance():getTextureCache():removeAllTextures()
         end

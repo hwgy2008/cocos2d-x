@@ -114,15 +114,13 @@ void ProtectedNode::addProtectedChild(Node *child, int zOrder, int tag)
         }
     }
     
-    if (_cascadeColorEnabled)
-    {
-        updateCascadeColor();
-    }
-    
-    if (_cascadeOpacityEnabled)
-    {
-        updateCascadeOpacity();
-    }
+    updateProtectedChildColor(child);
+}
+
+void ProtectedNode::updateProtectedChildColor(Node* child)
+{
+    child->updateDisplayedColor(_displayedColor);
+    child->updateDisplayedOpacity(_displayedOpacity);
 }
 
 Node* ProtectedNode::getProtectedChildByTag(int tag)
@@ -282,8 +280,7 @@ void ProtectedNode::visit(Renderer* renderer, const Mat4 &parentTransform, uint3
     // but it is deprecated and your code should not rely on it
     Director* director = Director::getInstance();
     CCASSERT(nullptr != director, "Director is null when setting matrix stack");
-    director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
-    director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
+    director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
     
     int i = 0;      // used by _children
     int j = 0;      // used by _protectedChildren

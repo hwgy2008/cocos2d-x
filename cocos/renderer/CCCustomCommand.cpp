@@ -35,11 +35,9 @@ CustomCommand::CustomCommand()
     _type = RenderCommand::Type::CUSTOM_COMMAND;
 }
 
-CustomCommand::~CustomCommand()
-{
-    CC_SAFE_RELEASE(_vertexBuffer);
-    CC_SAFE_RELEASE(_indexBuffer);
-}
+CustomCommand::~CustomCommand() = default;
+CustomCommand::CustomCommand(const CustomCommand& other) = default;
+CustomCommand& CustomCommand::operator=(const CustomCommand& other) = default;
 
 void CustomCommand::init(float depth, const cocos2d::Mat4 &modelViewTransform, unsigned int flags)
 {
@@ -63,19 +61,16 @@ void CustomCommand::init(float globalZOrder, const BlendFunc& blendFunc)
 
 void CustomCommand::createVertexBuffer(std::size_t vertexSize, std::size_t capacity, BufferUsage usage)
 {
-    CC_SAFE_RELEASE(_vertexBuffer);
-    
     _vertexCapacity = capacity;
     _vertexDrawCount = capacity;
     
     auto device = backend::Device::getInstance();
     _vertexBuffer = device->newBuffer(vertexSize * capacity, backend::BufferType::VERTEX, usage);
+    CC_SAFE_RELEASE(_vertexBuffer.get()); // newBuffer returns a reference the caller owns
 }
 
 void CustomCommand::createIndexBuffer(IndexFormat format, std::size_t capacity, BufferUsage usage)
 {
-    CC_SAFE_RELEASE(_indexBuffer);
-    
     _indexFormat = format;
     _indexSize = computeIndexSize();
     _indexCapacity = capacity;
@@ -83,6 +78,7 @@ void CustomCommand::createIndexBuffer(IndexFormat format, std::size_t capacity, 
     
     auto device = backend::Device::getInstance();
     _indexBuffer = device->newBuffer(_indexSize * capacity, backend::BufferType::INDEX, usage);
+    CC_SAFE_RELEASE(_indexBuffer.get()); // newBuffer returns a reference the caller owns
 }
 
 void CustomCommand::updateVertexBuffer(void* data, std::size_t offset, std::size_t length)
@@ -102,9 +98,8 @@ void CustomCommand::setVertexBuffer(backend::Buffer *vertexBuffer)
     if (_vertexBuffer == vertexBuffer)
         return;
 
-    CC_SAFE_RELEASE(_vertexBuffer);
     _vertexBuffer = vertexBuffer;
-    CC_SAFE_RETAIN(_vertexBuffer);
+    _vertexCapacity = 0; // The buffer belongs to someone else, who alone knows its size and may write to it.
 }
 
 void CustomCommand::setIndexBuffer(backend::Buffer *indexBuffer, IndexFormat format)
@@ -112,9 +107,8 @@ void CustomCommand::setIndexBuffer(backend::Buffer *indexBuffer, IndexFormat for
     if (_indexBuffer == indexBuffer && _indexFormat == format)
         return;
 
-    CC_SAFE_RELEASE(_indexBuffer);
     _indexBuffer = indexBuffer;
-    CC_SAFE_RETAIN(_indexBuffer);
+    _indexCapacity = 0;
 
     _indexFormat = format;
     _indexSize = computeIndexSize();

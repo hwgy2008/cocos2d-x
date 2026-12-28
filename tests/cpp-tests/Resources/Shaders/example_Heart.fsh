@@ -1,3 +1,4 @@
+// @vertex position_vert
 // Shader from http://www.iquilezles.org/apps/shadertoy/
 
 #ifdef GL_ES

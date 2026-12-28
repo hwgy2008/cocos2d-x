@@ -30,12 +30,89 @@ THE SOFTWARE.
 
 #include <math.h>
 #include <algorithm> // for std::find
+#include <chrono>
+#include <condition_variable>
 
 namespace {
 
 std::mutex __playerContainerMutex;
 std::vector<cocos2d::UrlAudioPlayer*> __playerContainer;
 std::once_flag __onceFlag;
+uint32_t __nextCallbackId = 0;
+
+/**
+ * Destroys OpenSL ES players on threads of their own.
+ *
+ * Destroy() of Android holds the lock of the player while it waits for the thread that prepares it, and that thread takes
+ * the same lock for every message it sends once the player is prepared. If a player is destroyed right after it was
+ * started, the two can wait for each other forever. So a player is kept until it is prepared and these messages are over,
+ * and the thread of the game never waits for it. A player that cannot be prepared in time does not hold up the others.
+ */
+class PlayerReleaser
+{
+public:
+    void release(SLObjectItf player, SLPrefetchStatusItf prefetchItf, const std::shared_ptr<cocos2d::AssetFd>& assetFd)
+    {
+        {
+            std::unique_lock<std::mutex> lk(_state->mutex);
+            // Android only has a limited number of players for an app.
+            _state->condition.wait_for(lk, std::chrono::milliseconds(MAX_CALLER_WAIT), [this]() { return _state->playerCount < MAX_WAITING_PLAYERS; });
+            ++_state->playerCount;
+        }
+        std::thread(destroyWhenPrepared, _state, player, prefetchItf, assetFd).detach();
+    }
+
+    bool waitUntilReleased()
+    {
+        std::unique_lock<std::mutex> lk(_state->mutex);
+        return _state->condition.wait_for(lk, std::chrono::milliseconds(2 * MAX_PREPARE_TIME), [this]() { return _state->playerCount == 0; });
+    }
+
+private:
+    static constexpr int MAX_PREPARE_TIME = 2000; // in milliseconds, like all the others
+    static constexpr int QUIET_TIME = 20;
+    static constexpr int POLL_INTERVAL = 5;
+    static constexpr int MAX_CALLER_WAIT = 100;
+    static constexpr int MAX_WAITING_PLAYERS = 8;
+
+    struct State
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        int playerCount = 0;
+    };
+
+    static bool isPrepared(SLPrefetchStatusItf prefetchItf)
+    {
+        SLuint32 status = SL_PREFETCHSTATUS_UNDERFLOW;
+        return prefetchItf == nullptr
+            || (*prefetchItf)->GetPrefetchStatus(prefetchItf, &status) != SL_RESULT_SUCCESS
+            || status != SL_PREFETCHSTATUS_UNDERFLOW;
+    }
+
+    // The thread owns a reference to everything it uses. The file has to be open as long as the player exists.
+    static void destroyWhenPrepared(std::shared_ptr<State> state, SLObjectItf player, SLPrefetchStatusItf prefetchItf, std::shared_ptr<cocos2d::AssetFd> assetFd)
+    {
+        for (int waited = 0; waited < MAX_PREPARE_TIME && !isPrepared(prefetchItf); waited += POLL_INTERVAL)
+            std::this_thread::sleep_for(std::chrono::milliseconds(POLL_INTERVAL));
+        std::this_thread::sleep_for(std::chrono::milliseconds(QUIET_TIME));
+
+        (*player)->Destroy(player);
+        assetFd.reset();
+
+        std::lock_guard<std::mutex> lk(state->mutex);
+        --state->playerCount;
+        state->condition.notify_all();
+    }
+
+    std::shared_ptr<State> _state = std::make_shared<State>();
+};
+
+PlayerReleaser& getPlayerReleaser()
+{
+    static PlayerReleaser releaser;
+    return releaser;
+}
 
 }
 
@@ -46,13 +123,14 @@ class SLUrlAudioPlayerCallbackProxy
 public:
     static void playEventCallback(SLPlayItf caller, void *context, SLuint32 playEvent)
     {
-        UrlAudioPlayer *thiz = (UrlAudioPlayer *) context;
+        // It is not the address of the player, because a new player can get the address of a deleted one.
+        const auto callbackId = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context));
         // We must use a mutex for the whole block of the following function invocation.
         std::lock_guard<std::mutex> lk(__playerContainerMutex);
-        auto iter = std::find(__playerContainer.begin(), __playerContainer.end(), thiz);
+        auto iter = std::find_if(__playerContainer.begin(), __playerContainer.end(), [callbackId](UrlAudioPlayer* player) { return player->_callbackId == callbackId; });
         if (iter != __playerContainer.end())
         {
-            thiz->playEventCallback(caller, playEvent);
+            (*iter)->playEventCallback(caller, playEvent);
         }
     }
 };
@@ -60,7 +138,7 @@ public:
 UrlAudioPlayer::UrlAudioPlayer(SLEngineItf engineItf, SLObjectItf outputMixObject, ICallerThreadUtils* callerThreadUtils)
         : _engineItf(engineItf), _outputMixObj(outputMixObject),
           _callerThreadUtils(callerThreadUtils), _id(-1), _assetFd(nullptr),
-          _playObj(nullptr), _playItf(nullptr), _seekItf(nullptr), _volumeItf(nullptr),
+          _playObj(nullptr), _playItf(nullptr), _seekItf(nullptr), _volumeItf(nullptr), _prefetchItf(nullptr),
           _volume(0.0f), _duration(0.0f), _isLoop(false), _isAudioFocus(true), _state(State::INVALID),
           _playEventCallback(nullptr), _isDestroyed(std::make_shared<bool>(false))
 {
@@ -69,6 +147,7 @@ UrlAudioPlayer::UrlAudioPlayer(SLEngineItf engineItf, SLObjectItf outputMixObjec
     });
 
     __playerContainerMutex.lock();
+    _callbackId = __nextCallbackId++;
     __playerContainer.push_back(this);
     ALOGV("Current UrlAudioPlayer instance count: %d", (int)__playerContainer.size());
     __playerContainerMutex.unlock();
@@ -89,6 +168,8 @@ UrlAudioPlayer::~UrlAudioPlayer()
     }
 
     __playerContainerMutex.unlock();
+
+    destroy();
 }
 
 void UrlAudioPlayer::playEventCallback(SLPlayItf caller, SLuint32 playEvent)
@@ -364,8 +445,13 @@ bool UrlAudioPlayer::prepare(const std::string &url, SLuint32 locatorType, std::
     result = (*_playObj)->GetInterface(_playObj, SL_IID_VOLUME, &_volumeItf);
     SL_RETURN_VAL_IF_FAILED(result, false, "GetInterface SL_IID_VOLUME failed");
 
+    // get the prefetch status interface
+    result = (*_playObj)->GetInterface(_playObj, SL_IID_PREFETCHSTATUS, &_prefetchItf);
+    SL_RETURN_VAL_IF_FAILED(result, false, "GetInterface SL_IID_PREFETCHSTATUS failed");
+
     result = (*_playItf)->RegisterCallback(_playItf,
-                                           SLUrlAudioPlayerCallbackProxy::playEventCallback, this);
+                                           SLUrlAudioPlayerCallbackProxy::playEventCallback,
+                                           reinterpret_cast<void*>(static_cast<uintptr_t>(_callbackId)));
     SL_RETURN_VAL_IF_FAILED(result, false, "RegisterCallback failed");
 
     result = (*_playItf)->SetCallbackEventsMask(_playItf, SL_PLAYEVENT_HEADATEND);
@@ -416,9 +502,22 @@ void UrlAudioPlayer::destroy()
     {
         *_isDestroyed = true;
         ALOGV("UrlAudioPlayer::destroy() %p", this);
-        SL_DESTROY_OBJ(_playObj);
+        if (_playObj != nullptr)
+        {
+            if (_playItf != nullptr)
+            {
+                (*_playItf)->RegisterCallback(_playItf, nullptr, nullptr);
+            }
+            getPlayerReleaser().release(_playObj, _prefetchItf, _assetFd);
+            _playObj = nullptr;
+        }
         ALOGV("UrlAudioPlayer::destroy end");
     }
+}
+
+bool UrlAudioPlayer::waitUntilReleased()
+{
+    return getPlayerReleaser().waitUntilReleased();
 }
 
 } // namespace cocos2d {

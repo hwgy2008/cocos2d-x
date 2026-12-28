@@ -71,9 +71,11 @@ void AttachmentTimeline::apply(Skeleton &skeleton, float lastTime, float time, V
 	Slot &slot = *slotP;
 	if (!slot._bone.isActive()) return;
 
-	if (direction == MixDirection_Out && blend == MixBlend_Setup) {
-		attachmentName = &slot._data._attachmentName;
-		slot.setAttachment(attachmentName->length() == 0 ? NULL : skeleton.getAttachment(_slotIndex, *attachmentName));
+	if (direction == MixDirection_Out) {
+		if (blend == MixBlend_Setup) {
+			attachmentName = &slot._data._attachmentName;
+			slot.setAttachment(attachmentName->length() == 0 ? NULL : skeleton.getAttachment(_slotIndex, *attachmentName));
+		}
 		return;
 	}
 
@@ -86,16 +88,13 @@ void AttachmentTimeline::apply(Skeleton &skeleton, float lastTime, float time, V
 		return;
 	}
 
-	size_t frameIndex;
-	if (time >= _frames[_frames.size() - 1]) {
-		// Time is after last frame.
-		frameIndex = _frames.size() - 1;
-	} else {
-		frameIndex = Animation::binarySearch(_frames, time, 1) - 1;
-	}
+	const String &name = getAttachmentName(time);
+	slot.setAttachment(name.length() == 0 ? NULL : skeleton.getAttachment(_slotIndex, name));
+}
 
-	attachmentName = &_attachmentNames[frameIndex];
-	slot.setAttachment(attachmentName->length() == 0 ? NULL : skeleton.getAttachment(_slotIndex, *attachmentName));
+const String &AttachmentTimeline::getAttachmentName(float time) {
+	if (time >= _frames[_frames.size() - 1]) return _attachmentNames[_frames.size() - 1]; // Time is after last frame.
+	return _attachmentNames[Animation::binarySearch(_frames, time, 1) - 1];
 }
 
 int AttachmentTimeline::getPropertyId() {

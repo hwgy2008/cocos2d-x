@@ -31,6 +31,8 @@
 #include "renderer/CCGroupCommand.h"
 #include "renderer/CCCustomCommand.h"
 #include "renderer/CCCallbackCommand.h"
+#include "base/CCRefPtr.h"
+#include "renderer/backend/ProgramState.h"
 #include <unordered_map>
 NS_CC_BEGIN
 
@@ -154,7 +156,7 @@ CC_CONSTRUCTOR_ACCESS:
     virtual bool init(Node *stencil);
 
 protected:
-    void setProgramStateRecursively(Node* node, backend::ProgramState* programState);
+    void useAlphaTest(Node* node);
     void restoreAllProgramStates();
 
     Node* _stencil                              = nullptr;
@@ -162,9 +164,17 @@ protected:
     
     GroupCommand _groupCommandStencil;
     GroupCommand _groupCommandChildren;
-    CallbackCommand _afterDrawStencilCmd;
-    CallbackCommand _afterVisitCmd;
-    std::unordered_map<Node*, backend::ProgramState*> _originalStencilProgramState;
+
+    // What a node of the stencil was drawn with before the alpha test replaced it.
+    struct ReplacedProgramState
+    {
+        RefPtr<Node> node;
+        RefPtr<backend::ProgramState> original;
+        RefPtr<backend::ProgramState> alphaTest;
+        float alphaThreshold;
+        bool isInStencil;
+    };
+    std::unordered_map<Node*, ReplacedProgramState> _replacedProgramStates;
 
 private:
     CC_DISALLOW_COPY_AND_ASSIGN(ClippingNode);

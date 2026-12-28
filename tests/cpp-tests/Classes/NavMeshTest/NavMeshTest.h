@@ -94,7 +94,7 @@ protected:
     virtual void touchesEnded(const std::vector<cocos2d::Touch*>& touches, cocos2d::Event  *event)override;
 
 protected:
-    cocos2d::Label *_debugLabel;
+    cocos2d::Label *_debugLabel = nullptr;
 };
 
 class NavMeshAdvanceTestDemo : public NavMeshBaseTestDemo
@@ -118,9 +118,9 @@ protected:
     virtual void touchesEnded(const std::vector<cocos2d::Touch*>& touches, cocos2d::Event  *event)override;
 
 protected:
-    cocos2d::Label *_obstacleLabel;
-    cocos2d::Label *_agentLabel;
-    cocos2d::Label *_debugLabel;
+    cocos2d::Label *_obstacleLabel = nullptr;
+    cocos2d::Label *_agentLabel = nullptr;
+    cocos2d::Label *_debugLabel = nullptr;
 };
 
 #endif

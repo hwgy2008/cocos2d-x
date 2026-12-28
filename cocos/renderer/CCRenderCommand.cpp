@@ -25,7 +25,7 @@
 #include "renderer/CCRenderCommand.h"
 #include "2d/CCCamera.h"
 #include "2d/CCNode.h"
-
+#include "renderer/CCRenderer.h"
 
 NS_CC_BEGIN
 
@@ -35,6 +35,21 @@ RenderCommand::RenderCommand()
 
 RenderCommand::~RenderCommand()
 {
+    // The queues have nothing but the address.
+    if (isQueued())
+        Renderer::removeCommand(this);
+}
+
+bool RenderCommand::isQueued() const
+{
+    return _queueSerial.value == Renderer::s_queueSerial;
+}
+
+void RenderCommand::setProgramState(backend::ProgramState* programState)
+{
+    _pipelineDescriptor.programState = programState;
+    if (programState && isQueued())
+        Renderer::keepUntilRendered(programState);
 }
 
 void RenderCommand::init(float globalZOrder, const cocos2d::Mat4 &transform, unsigned int flags)

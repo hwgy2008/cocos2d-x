@@ -230,6 +230,14 @@ public abstract class Cocos2dxActivity extends Activity implements Cocos2dxHelpe
     }
 
     @Override
+    public void onTrimMemory(final int level) {
+        super.onTrimMemory(level);
+        // Going to the background alone is no reason, the renderer gives memory back then anyway.
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN && mGLSurfaceView != null)
+            mGLSurfaceView.onLowMemory();
+    }
+
+    @Override
     public void showDialog(final String pTitle, final String pMessage) {
         Message msg = new Message();
         msg.what = Cocos2dxHandler.HANDLER_SHOW_DIALOG;

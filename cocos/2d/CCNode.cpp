@@ -960,14 +960,23 @@ void Node::addChildHelper(Node* child, int localZOrder, int tag, const std::stri
         }
     }
     
+    // The other children have the color and the opacity of this node already, if they are up to date.
     if (_cascadeColorEnabled)
     {
-        updateCascadeColor();
+        const Color3B parentColor = _parent != nullptr && _parent->isCascadeColorEnabled() ? _parent->getDisplayedColor() : Color3B::WHITE;
+        if (_displayedColor == Color3B(_realColor.r * parentColor.r/255.0, _realColor.g * parentColor.g/255.0, _realColor.b * parentColor.b/255.0))
+            child->updateDisplayedColor(_displayedColor);
+        else
+            updateCascadeColor();
     }
     
     if (_cascadeOpacityEnabled)
     {
-        updateCascadeOpacity();
+        const uint8_t parentOpacity = _parent != nullptr && _parent->isCascadeOpacityEnabled() ? _parent->getDisplayedOpacity() : 255;
+        if (_displayedOpacity == static_cast<uint8_t>(_realOpacity * parentOpacity/255.0))
+            child->updateDisplayedOpacity(_displayedOpacity);
+        else
+            updateCascadeOpacity();
     }
 }
 
@@ -1221,8 +1230,7 @@ void Node::visit(Renderer* renderer, const Mat4 &parentTransform, uint32_t paren
     // IMPORTANT:
     // To ease the migration to v3.0, we still support the Mat4 stack,
     // but it is deprecated and your code should not rely on it
-    _director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
-    _director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
+    _director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
     
     bool visibleByCamera = isVisitableByVisitingCamera();
 
@@ -1673,10 +1681,7 @@ const Mat4& Node::getNodeToParentTransform() const
         bool needsSkewMatrix = ( _skewX || _skewY );
 
         // Build Transform Matrix = translation * rotation * scale
-        Mat4 translation;
         //move to anchor point first, then rotate
-        Mat4::createTranslation(x, y, z, &translation);
-        
         Mat4::createRotation(_rotationQuat, &_transform);
         
         if (_rotationZ_X != _rotationZ_Y)
@@ -1699,7 +1704,9 @@ const Mat4& Node::getNodeToParentTransform() const
             _transform.m[5] = sy * m4 + cx * m5;
             _transform.m[9] = sy * m8 + cx * m9;
         }
-        _transform = translation * _transform;
+        _transform.m[12] = x;
+        _transform.m[13] = y;
+        _transform.m[14] = z;
 
         if (_scaleX != 1.f)
         {

@@ -23,7 +23,7 @@
  ****************************************************************************/
  
 
-const char * cameraClear_vert = R"(
+const char* cameraClear_vert = R"(
 uniform float depth;
 attribute vec4 a_position;
 attribute vec4 a_color;

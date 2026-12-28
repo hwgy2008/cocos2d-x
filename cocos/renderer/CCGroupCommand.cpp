@@ -88,6 +88,9 @@ void GroupCommand::init(float globalOrder)
 
 GroupCommand::~GroupCommand()
 {
+    // The next group gets the same queue, which must not have the commands of this one.
+    if (isQueued())
+        Renderer::removeGroup(this);
     Director::getInstance()->getRenderer()->getGroupCommandManager()->releaseGroupID(_renderQueueID);
 }
 

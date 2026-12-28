@@ -639,6 +639,7 @@ bool PUParticle3DEntityRender::initRender( const std::string &texFile )
 
     _meshCommand.setBeforeCallback(CC_CALLBACK_0(PUParticle3DEntityRender::onBeforeDraw, this));
     _meshCommand.setAfterCallback(CC_CALLBACK_0(PUParticle3DEntityRender::onAfterDraw, this));
+    _meshCommand.setNativeCallbacks(false);
 
     return true;
 }
@@ -758,7 +759,7 @@ void PUParticle3DBoxRender::render( Renderer* renderer, const Mat4 &transform, P
 
     if (!_vertices.empty() && !_indices.empty()){
         _vertexBuffer->updateData(&_vertices[0], vertexindex * sizeof(_vertices[0]));
-        _indexBuffer->updateData(&_indices[0], sizeof(_indices[0]) * sizeof(uint16_t));
+        _indexBuffer->updateData(&_indices[0], sizeof(_indices[0]) * _indices.size());
 
         _stateBlock.setBlendFunc(_particleSystem->getBlendFunc());
 

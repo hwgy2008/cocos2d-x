@@ -27,7 +27,6 @@
 #include "Macros.h"
 #include "Types.h"
 
-#include "base/CCRef.h"
 
 CC_BACKEND_BEGIN
 
@@ -63,22 +62,6 @@ struct DepthStencilDescriptor
     bool stencilTestEnabled = false;
     StencilDescriptor backFaceStencil;
     StencilDescriptor frontFaceStencil;
-};
-
-/**
- * Store Depth and stencil status.
- */
-class DepthStencilState : public cocos2d::Ref
-{
-protected:
-    /**
-     * @param descriptor Specifies depth and stencil descriptor.
-     */
-    DepthStencilState(const DepthStencilDescriptor& descriptor);
-    virtual ~DepthStencilState();
-    
-    DepthStencilDescriptor _depthStencilInfo; ///< depth and stencil descriptor.
-    bool _isBackFrontStencilEqual = false; ///< Does front stencil status equals to back stencil's.
 };
 
 // end of _backend group

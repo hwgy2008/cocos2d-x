@@ -34,7 +34,13 @@
  * @{
  */
 
+NS_CC_BEGIN
+struct V3F_C4B_T2F;
+NS_CC_END
+
 NS_CC_MATH_BEGIN
+
+class Mat4;
 
 /**
  * Defines a math utility class.
@@ -88,6 +94,17 @@ public:
      * @return interpolated float value
      */
     static float lerp(float from, float to, float alpha);
+
+    /**
+     * Copies vertices and transforms their positions as points.
+     *
+     * @param target where the vertices are written to, in order. Must not overlap source.
+     * @param source the vertices to transform.
+     * @param count the number of vertices.
+     * @param transform the matrix to transform the positions with.
+     * @param targetStride the distance between two target vertices in bytes, 0 if they follow each other directly.
+     */
+    static void transformVertices(V3F_C4B_T2F* target, const V3F_C4B_T2F* source, size_t count, const Mat4& transform, size_t targetStride = 0);
 private:
     //Indicates that if neon is enabled
     static bool isNeon32Enabled();

@@ -68,7 +68,7 @@ public:
     void addPass(Pass* pass);
 
     /** Returns the name of the Technique */
-    std::string getName() const;
+    const std::string& getName() const;
 
     /** Returns the Pass at given index */
     Pass* getPassByIndex(ssize_t index) const;

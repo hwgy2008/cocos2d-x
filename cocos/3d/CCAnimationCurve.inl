@@ -124,6 +124,17 @@ AnimationCurve<componentSize>::~AnimationCurve()
 template <int componentSize>
 int AnimationCurve<componentSize>::determineIndex(float time) const
 {
+    // Time mostly advances by less than a key. On a key itself both neighbours fit, which one is returned is up to the search.
+    const int last = _lastIndex.load(std::memory_order_relaxed);
+    for (int i = last; i <= last + 1 && i + 1 < _count; ++i)
+    {
+        if (time > _keytime[i] && time < _keytime[i + 1])
+        {
+            _lastIndex.store(i, std::memory_order_relaxed);
+            return i;
+        }
+    }
+
     unsigned int min = 0;
     unsigned int max = _count - 1;
     unsigned int mid = 0;
@@ -133,7 +144,10 @@ int AnimationCurve<componentSize>::determineIndex(float time) const
         mid = (min + max) >> 1;
         
         if (time >= _keytime[mid] && time <= _keytime[mid + 1])
+        {
+            _lastIndex.store(mid, std::memory_order_relaxed);
             return mid;
+        }
         else if (time < _keytime[mid])
             max = mid - 1;
         else

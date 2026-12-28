@@ -26,11 +26,38 @@
 #include "AppDelegate.h"
 
 #include "cocos2d.h"
+#include "GoldenRunner.h"
+#include "RenderRegression.h"
+#include "InputCheck.h"
 #include "controller.h"
 // #include "editor-support/cocostudio/CocoStudio.h"
 #include "extensions/cocos-ext.h"
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+#include <unistd.h>
+#endif
 
 USING_NS_CC;
+
+#ifdef CC_PLATFORM_PC
+/** A view as projects wrote them before rendering could have a thread of its own. */
+class ViewWithoutSurfaceHost : public GLViewImpl
+{
+public:
+    static ViewWithoutSurfaceHost* create(const std::string& name)
+    {
+        auto view = new (std::nothrow) ViewWithoutSurfaceHost();
+        if (view && view->initWithRect(name, Rect(0, 0, 960, 640), 1.0f, false))
+        {
+            view->autorelease();
+            return view;
+        }
+        CC_SAFE_RELEASE(view);
+        return nullptr;
+    }
+
+    virtual backend::SurfaceHost* getSurfaceHost() override { return nullptr; }
+};
+#endif
 
 AppDelegate::AppDelegate()
 : _testController(nullptr)
@@ -52,6 +79,7 @@ void AppDelegate::initGLContextAttrs()
     GLContextAttrs glContextAttrs = {8, 8, 8, 8, 24, 8, 0};
 
     GLView::setGLContextAttrs(glContextAttrs);
+    GoldenRunner::selectRenderThreadMode();
 }
 
 bool AppDelegate::applicationDidFinishLaunching()
@@ -65,7 +93,15 @@ bool AppDelegate::applicationDidFinishLaunching()
     auto director = Director::getInstance();
     auto glview = director->getOpenGLView();
     if(!glview) {
-        glview = GLViewImpl::create("Cpp Tests");   
+        if (GoldenRunner::isRequested()) GoldenRunner::hideWindow();
+#ifdef CC_PLATFORM_PC
+        if (GoldenRunner::option("CC_GOLDEN_THREADS", "") == "view")
+            glview = ViewWithoutSurfaceHost::create("Cpp Tests");
+        else
+#endif
+        glview = GLViewImpl::create("Cpp Tests");
+        if (GoldenRunner::isRequested()) GoldenRunner::disableVerticalSync(glview);
+        if (GoldenRunner::isRequested()) GoldenRunner::drawUpright(glview);
         director->setOpenGLView(glview);
     }
     
@@ -102,9 +138,34 @@ bool AppDelegate::applicationDidFinishLaunching()
 
     // Enable Remote Console
     auto console = director->getConsole();
+    if (GoldenRunner::isRequested())
+        console->setBindAddress("127.0.0.1"); // otherwise the firewall asks about every new build
     console->listenOnTCP(5678);
 
     _testController = TestController::getInstance();
+
+    if (GoldenRunner::option("CC_GOLDEN_MODE", "") == "hold")
+    {
+        if (GoldenRunner::option("CC_GOLDEN_HOLD", "idle") == "input")
+            InputCheck::hold();
+        else
+            RenderRegression::hold(GoldenRunner::option("CC_GOLDEN_HOLD", "idle") == "busy");
+        return true;
+    }
+    if (GoldenRunner::isRequested())
+    {
+        GoldenRunner::run();
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+        _exit(0); // the Java side still runs, so static objects must not be destroyed
+#else
+        if (GoldenRunner::option("CC_GOLDEN_EXIT", "") == "end")
+        {
+            director->end(); // As when the window is closed: everything is destroyed in order.
+            return true;
+        }
+        exit(0);
+#endif
+    }
 
     return true;
 }

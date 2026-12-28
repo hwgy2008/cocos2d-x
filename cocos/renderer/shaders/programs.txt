@@ -1,0 +1,43 @@
+# The programs of the engine that tools/ccshader builds ahead for backends that cannot compile GLSL, such as Vulkan.
+# A line is: vertex shader, fragment shader, macros. The names are those of ccShaders.h.
+# LIGHTS stands for the macros that say how many lights a shader supports, see ProgramCache.
+# ProgramCache decides what is used. A program that is missing here is reported when the game starts.
+
+positionTextureColor_vert            positionTextureColor_frag
+positionTextureColor_vert            positionTextureColorAlphaTest_frag
+positionTextureColor_vert            etc1_frag
+positionTextureColor_vert            etc1Gray_frag
+positionTextureColor_vert            grayScale_frag
+positionTextureColor_vert            label_normal_frag
+positionTextureColor_vert            labelOutline_frag
+positionTextureColor_vert            labelDistanceFieldGlow_frag
+positionTextureColor_vert            label_distanceNormal_frag
+positionTextureColorIndex_vert       positionTextureColorIndex_frag
+positionNoMVP_vert                   position_frag
+positionColorLengthTexture_vert      positionColorLengthTexture_frag
+positionColorTextureAsPointsize_vert positionColor_frag
+positionColor_vert                   positionColor_frag
+position_vert                        position_frag
+position_vert                        layer_radialGradient_frag
+positionTexture_vert                 positionTexture_frag
+positionTextureUColor_vert           positionTextureUColor_frag
+positionUColor_vert                  positionUColor_frag
+cameraClear_vert                     cameraClear_frag
+
+lineColor3D_vert                     lineColor3D_frag
+CC3D_skybox_vert                     CC3D_skybox_frag
+CC3D_terrain_vert                    CC3D_terrain_frag
+CC3D_particle_vert                   CC3D_particleTexture_frag
+CC3D_particle_vert                   CC3D_particleColor_frag
+CC3D_positionTexture_vert            CC3D_colorTexture_frag
+CC3D_positionTexture_vert            CC3D_color_frag
+CC3D_skinPositionTexture_vert        CC3D_colorTexture_frag
+CC3D_skinPositionTexture_vert        CC3D_color_frag
+CC3D_positionNormalTexture_vert      CC3D_colorNormal_frag        LIGHTS
+CC3D_positionNormalTexture_vert      CC3D_colorNormalTexture_frag LIGHTS
+CC3D_positionNormalTexture_vert      CC3D_colorNormalTexture_frag LIGHTS USE_NORMAL_MAPPING
+CC3D_skinPositionNormalTexture_vert  CC3D_colorNormal_frag        LIGHTS
+CC3D_skinPositionNormalTexture_vert  CC3D_colorNormalTexture_frag LIGHTS
+CC3D_skinPositionNormalTexture_vert  CC3D_colorNormalTexture_frag LIGHTS USE_NORMAL_MAPPING
+
+spineTwoColorTint_vert               spineTwoColorTint_frag

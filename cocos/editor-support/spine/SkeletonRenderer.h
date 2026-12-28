@@ -43,6 +43,7 @@ namespace spine {
 		CREATE_FUNC(SkeletonRenderer);
 		static SkeletonRenderer* createWithSkeleton(Skeleton* skeleton, bool ownsSkeleton = false, bool ownsSkeletonData = false);
 		static SkeletonRenderer* createWithData (SkeletonData* skeletonData, bool ownsSkeletonData = false);
+		/* Returns nullptr if the file or an image it needs is missing. The log says what. */
 		static SkeletonRenderer* createWithFile (const std::string& skeletonDataFile, Atlas* atlas, float scale = 1);
 		static SkeletonRenderer* createWithFile (const std::string& skeletonDataFile, const std::string& atlasFile, float scale = 1);
 
@@ -137,21 +138,21 @@ namespace spine {
 		void setupGLProgramState(bool twoColorTintEnabled);
 		virtual void drawDebug (cocos2d::Renderer* renderer, const cocos2d::Mat4& transform, uint32_t transformFlags);
 
-		bool _ownsSkeletonData;
-		bool _ownsSkeleton;
+		bool _ownsSkeletonData = false;
+		bool _ownsSkeleton = false;
 		bool _ownsAtlas = false;
 		Atlas* _atlas;
 		AttachmentLoader* _attachmentLoader;
 		cocos2d::CustomCommand _debugCommand;
 		cocos2d::BlendFunc _blendFunc;
 		bool _premultipliedAlpha;
-		Skeleton* _skeleton;
+		Skeleton* _skeleton = nullptr; // Stays so if its file cannot be read, then the create functions return no node.
 		float _timeScale;
 		bool _debugSlots;
 		bool _debugBones;
 		bool _debugMeshes;
 		bool _debugBoundingRect;
-		SkeletonClipping* _clipper;
+		SkeletonClipping* _clipper = nullptr;
 		VertexEffect* _effect;
 		cocos2d::Rect _boundingRect;
 

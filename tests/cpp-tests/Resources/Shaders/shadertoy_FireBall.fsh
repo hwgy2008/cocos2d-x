@@ -3,7 +3,6 @@ uniform vec2 center;
 uniform vec2 resolution;
 uniform vec2 u_screenSize;
 
-vec2   iCenter = center;
 //uniform float     iChannelTime[4];       // channel playback time (in seconds)
 //uniform vec3      iChannelResolution[4]; // channel resolution (in pixels)
 vec4      iMouse = vec4(0,0,0,0);                // mouse pixel coords. xy: current (if MLB down),

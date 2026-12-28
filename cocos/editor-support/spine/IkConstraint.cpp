@@ -45,19 +45,41 @@ RTTI_IMPL(IkConstraint, Updatable)
 
 void IkConstraint::apply(Bone &bone, float targetX, float targetY, bool compress, bool stretch, bool uniform, float alpha) {
 	Bone *p = bone.getParent();
-	float id, x, y, tx, ty, rotationIK;
+	float id, x, y, tx, ty, rotationIK, parentRotation = 0;
 	if (!bone._appliedValid) bone.updateAppliedTransform();
-	id = 1 / (p->_a * p->_d - p->_b * p->_c);
-	x = targetX - p->_worldX, y = targetY - p->_worldY;
-	tx = (x * p->_d - y * p->_b) * id - bone._ax;
-	ty = (y * p->_a - x * p->_c) * id - bone._ay;
-	rotationIK = MathUtil::atan2(ty, tx) * MathUtil::Rad_Deg - bone._ashearX - bone._arotation;
+	const TransformMode mode = bone._data.getTransformMode();
+	// The way to the target, without the scale the skeleton gives every bone in the end.
+	const float skeletonScaleX = bone._skeleton.getScaleX() != 0 ? bone._skeleton.getScaleX() : 1;
+	const float skeletonScaleY = bone._skeleton.getScaleY() != 0 ? bone._skeleton.getScaleY() : 1;
+	const float worldX = (targetX - bone._worldX) / skeletonScaleX, worldY = (targetY - bone._worldY) / skeletonScaleY;
+	if (mode == TransformMode_OnlyTranslation) {
+		tx = worldX;
+		ty = worldY;
+	} else if (mode == TransformMode_NoRotationOrReflection) {
+		// Bone::updateWorldTransform() uses the x axis of the parent, a y axis at a right angle to it, and takes the rotation away.
+		const float pa = p->_a / skeletonScaleX, pb = p->_b / skeletonScaleX, pc = p->_c / skeletonScaleY, pd = p->_d / skeletonScaleY;
+		const float lengthSquared = pa * pa + pc * pc;
+		const float s = MathUtil::abs(pa * pd - pb * pc) / lengthSquared;
+		tx = (worldX * pa + worldY * pc) / lengthSquared;
+		ty = (worldY * pa - worldX * pc) / (lengthSquared * s);
+		parentRotation = MathUtil::atan2(pc, pa) * MathUtil::Rad_Deg;
+	} else {
+		id = 1 / (p->_a * p->_d - p->_b * p->_c);
+		x = targetX - p->_worldX, y = targetY - p->_worldY;
+		tx = (x * p->_d - y * p->_b) * id - bone._ax;
+		ty = (y * p->_a - x * p->_c) * id - bone._ay;
+	}
+	rotationIK = MathUtil::atan2(ty, tx) * MathUtil::Rad_Deg - bone._ashearX - bone._arotation + parentRotation;
 	if (bone._ascaleX < 0) rotationIK += 180;
 	if (rotationIK > 180) rotationIK -= 360;
 	else if (rotationIK < -180) rotationIK += 360;
 	float sx = bone._ascaleX;
 	float sy = bone._ascaleY;
 	if (compress || stretch) {
+		if (mode == TransformMode_NoScale || mode == TransformMode_NoScaleOrReflection) {
+			tx = worldX;
+			ty = worldY;
+		}
 		float b = bone._data.getLength() * sx, dd = MathUtil::sqrt(tx * tx + ty * ty);
 		if (((compress && dd < b) || (stretch && dd > b)) && (b > 0.0001f)) {
 			float s = (dd / b - 1) * alpha + 1;
@@ -76,10 +98,6 @@ void IkConstraint::apply(Bone &parent, Bone &child, float targetX, float targetY
 	Bone *pp = parent.getParent();
 	float tx, ty, dx, dy, dd, l1, l2, a1, a2, r, td, sd, p;
 	float id, x, y;
-	if (alpha == 0) {
-		child.updateWorldTransform();
-		return;
-	}
 	if (!parent._appliedValid) parent.updateAppliedTransform();
 	if (!child._appliedValid) child.updateAppliedTransform();
 	px = parent._ax;
@@ -108,8 +126,8 @@ void IkConstraint::apply(Bone &parent, Bone &child, float targetX, float targetY
 	r = psx - psy;
 	cx = child._ax;
 	u = (r < 0 ? -r : r) <= 0.0001f;
-	if (!u) {
-		cy = 0;
+	if (!u || stretch) {
+		cy = 0; // Only then the bones can be scaled so that they form a line.
 		cwx = parent._a * cx + parent._worldX;
 		cwy = parent._c * cx + parent._worldY;
 	} else {
@@ -173,7 +191,7 @@ void IkConstraint::apply(Bone &parent, Bone &child, float targetX, float targetY
 			r0 = q / c2;
 			r1 = c0 / q;
 			r = MathUtil::abs(r0) < MathUtil::abs(r1) ? r0 : r1;
-			if (r * r <= dd) {
+			if (dd - r * r >= 0) {
 				y = MathUtil::sqrt(dd - r * r) * bendDir;
 				a1 = ta - MathUtil::atan2(y, r);
 				a2 = MathUtil::atan2(y / psy, (r - l1) / psx);
@@ -217,7 +235,7 @@ void IkConstraint::apply(Bone &parent, Bone &child, float targetX, float targetY
 		a1 = (a1 - os) * MathUtil::Rad_Deg + o1 - parent._arotation;
 		if (a1 > 180) a1 -= 360;
 		else if (a1 < -180) a1 += 360;
-		parent.updateWorldTransform(px, py, parent._rotation + a1 * alpha, sx, parent._ascaleY, 0, 0);
+		parent.updateWorldTransform(px, py, parent._arotation + a1 * alpha, sx, parent._ascaleY, 0, 0);
 		a2 = ((a2 + os) * MathUtil::Rad_Deg - child._ashearX) * s2 + o2 - child._arotation;
 		if (a2 > 180) a2 -= 360;
 		else if (a2 < -180) a2 += 360;
@@ -234,7 +252,8 @@ IkConstraint::IkConstraint(IkConstraintData &data, Skeleton &skeleton) : Updatab
 	_softness(data.getSoftness()),
 	_target(skeleton.findBone(
 	data.getTarget()->getName())),
-	_active(false)
+	_active(false),
+	_posesChild(false)
 {
 	_bones.ensureCapacity(_data.getBones().size());
 	for (size_t i = 0; i < _data.getBones().size(); i++) {
@@ -249,6 +268,12 @@ void IkConstraint::apply() {
 }
 
 void IkConstraint::update() {
+	if (_posesChild) {
+		Bone *child = _bones[_bones.size() - 1];
+		if (_mix == 0) child->updateWorldTransform();
+		else child->resetAppliedTransform();
+	}
+	if (_mix == 0) return;
 	switch (_bones.size()) {
 	case 1: {
 		Bone *bone0 = _bones[0];

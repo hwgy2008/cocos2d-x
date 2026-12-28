@@ -30,7 +30,7 @@ precision lowp float;
 #endif
 
 uniform vec4 u_color;
-uinform sampler2D u_texture;
+uniform sampler2D u_texture;
 
 varying vec2 v_texCoord;
 

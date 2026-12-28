@@ -40,6 +40,11 @@ namespace spine {
 	namespace {
 		Cocos2dTextureLoader textureLoader;
 
+		void reportUnreadableFile(const std::string& file, const String& error) {
+			cocos2d::log("spine: \"%s\" cannot be read: %s", file.c_str(), error.isEmpty() ? "unknown error" : error.buffer());
+			CCASSERT(false, "Error reading skeleton data.");
+		}
+
 		int computeTotalCoordCount(Skeleton& skeleton, int startSlotIndex, int endSlotIndex);
 		cocos2d::Rect computeBoundingRect(const float* coords, int vertexCount);
 		void interleaveCoordinates(float* dst, const float* src, int vertexCount, int dstStride);
@@ -48,6 +53,7 @@ namespace spine {
 		bool cullRectangle(Renderer* renderer, const Mat4& transform, const cocos2d::Rect& rect);
 			Color4B ColorToColor4B(const Color& color);
 		bool slotIsOutRange(Slot& slot, int startSlotIndex, int endSlotIndex);
+		bool nothingToDraw(Slot& slot, int startSlotIndex, int endSlotIndex);
 	}
 
 // C Variable length array
@@ -78,13 +84,13 @@ namespace spine {
 	SkeletonRenderer* SkeletonRenderer::createWithFile (const std::string& skeletonDataFile, Atlas* atlas, float scale) {
 		SkeletonRenderer* node = new SkeletonRenderer(skeletonDataFile, atlas, scale);
 		node->autorelease();
-		return node;
+		return node->_skeleton ? node : nullptr;
 	}
 
 	SkeletonRenderer* SkeletonRenderer::createWithFile (const std::string& skeletonDataFile, const std::string& atlasFile, float scale) {
 		SkeletonRenderer* node = new SkeletonRenderer(skeletonDataFile, atlasFile, scale);
 		node->autorelease();
-		return node;
+		return node->_skeleton ? node : nullptr;
 	}
 
 	void SkeletonRenderer::initialize () {
@@ -190,7 +196,10 @@ namespace spine {
 		SkeletonJson json(_attachmentLoader);
 		json.setScale(scale);
 		SkeletonData* skeletonData = json.readSkeletonDataFile(skeletonDataFile.c_str());
-		CCASSERT(skeletonData, !json.getError().isEmpty() ? json.getError().buffer() : "Error reading skeleton data.");
+		if (!skeletonData) {
+			reportUnreadableFile(skeletonDataFile, json.getError());
+			return;
+		}
 
 		_ownsSkeleton = true;
 		setSkeletonData(skeletonData, true);
@@ -207,10 +216,13 @@ namespace spine {
 		SkeletonJson json(_attachmentLoader);
 		json.setScale(scale);
 		SkeletonData* skeletonData = json.readSkeletonDataFile(skeletonDataFile.c_str());
-		CCASSERT(skeletonData, !json.getError().isEmpty() ? json.getError().buffer() : "Error reading skeleton data.");
+		_ownsAtlas = true;
+		if (!skeletonData) {
+			reportUnreadableFile(skeletonDataFile, json.getError());
+			return;
+		}
 
 		_ownsSkeleton = true;
-		_ownsAtlas = true;
 		setSkeletonData(skeletonData, true);
 
 		initialize();
@@ -223,7 +235,11 @@ namespace spine {
 		SkeletonBinary binary(_attachmentLoader);
 		binary.setScale(scale);
 		SkeletonData* skeletonData = binary.readSkeletonDataFile(skeletonDataFile.c_str());
-		CCASSERT(skeletonData, !binary.getError().isEmpty() ? binary.getError().buffer() : "Error reading skeleton data.");
+		if (!skeletonData) {
+			reportUnreadableFile(skeletonDataFile, binary.getError());
+			return;
+		}
+
 		_ownsSkeleton = true;
 		setSkeletonData(skeletonData, true);
 
@@ -239,9 +255,13 @@ namespace spine {
 		SkeletonBinary binary(_attachmentLoader);
 		binary.setScale(scale);
 		SkeletonData* skeletonData = binary.readSkeletonDataFile(skeletonDataFile.c_str());
-		CCASSERT(skeletonData, !binary.getError().isEmpty() ? binary.getError().buffer() : "Error reading skeleton data.");
-		_ownsSkeleton = true;
 		_ownsAtlas = true;
+		if (!skeletonData) {
+			reportUnreadableFile(skeletonDataFile, binary.getError());
+			return;
+		}
+
+		_ownsSkeleton = true;
 		setSkeletonData(skeletonData, true);
 
 		initialize();
@@ -298,21 +318,22 @@ namespace spine {
 		const float darkPremultipliedAlpha = _premultipliedAlpha ? 1.f : 0;
 		AttachmentVertices* attachmentVertices = nullptr;
 		TwoColorTrianglesCommand* lastTwoColorTrianglesCommand = nullptr;
+#if COCOS2D_VERSION >= 0x00040000
+		// If the node has a program state, every texture gets a copy of it: the slots are rendered after all of them are added, and other nodes
+		// may use the same state. The batches have states of their own, which are used without one.
+		RefPtr<backend::ProgramState> slotProgramState;
+		Texture2D* slotProgramTexture = nullptr;
+		const auto updateSlotProgramState = [&](Texture2D* texture) {
+			if (!_programState || texture == slotProgramTexture) return;
+			slotProgramTexture = texture;
+			slotProgramState = hasSingleTint ? SkeletonBatch::createProgramState(*_programState, texture) : SkeletonTwoColorBatch::createProgramState(*_programState, texture, transform);
+			slotProgramState->release();
+		};
+#endif
 		for (int i = 0, n = _skeleton->getSlots().size(); i < n; ++i) {
 			Slot* slot = _skeleton->getDrawOrder()[i];;
 
-			if (slotIsOutRange(*slot, _startSlotIndex, _endSlotIndex)) {
-				_clipper->clipEnd(*slot);
-				continue;
-			}
-
-			if (!slot->getAttachment()) {
-				_clipper->clipEnd(*slot);
-				continue;
-			}
-
-			// Early exit if slot is invisible
-			if (slot->getColor().a == 0 || !slot->getBone().isActive()) {
+			if (nothingToDraw(*slot, _startSlotIndex, _endSlotIndex)) {
 				_clipper->clipEnd(*slot);
 				continue;
 			}
@@ -323,12 +344,6 @@ namespace spine {
 			if (slot->getAttachment()->getRTTI().isExactly(RegionAttachment::rtti)) {
 				RegionAttachment* attachment = static_cast<RegionAttachment*>(slot->getAttachment());
 				attachmentVertices = static_cast<AttachmentVertices*>(attachment->getRendererObject());
-
-				// Early exit if attachment is invisible
-				if (attachment->getColor().a == 0) {
-					_clipper->clipEnd(*slot);
-					continue;
-				}
 
 				float* dstTriangleVertices = nullptr;
 				int dstStride = 0; // in floats
@@ -433,6 +448,9 @@ namespace spine {
 			const cocos2d::Color4B darkColor4B = ColorToColor4B(darkColor);
 			const BlendFunc blendFunc = makeBlendFunc(slot->getData().getBlendMode(), attachmentVertices->_texture->hasPremultipliedAlpha());
 			_blendFunc = blendFunc;
+#if COCOS2D_VERSION >= 0x00040000
+			updateSlotProgramState(attachmentVertices->_texture);
+#endif
 
 			if (hasSingleTint) {
 				if (_clipper->isClipping()) {
@@ -454,7 +472,7 @@ namespace spine {
 #if COCOS2D_VERSION < 0x00040000
 					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, _glProgramState, blendFunc, triangles, transform, transformFlags);
 #else
-					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, triangles, transform, transformFlags);
+					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, triangles, transform, transformFlags, slotProgramState);
 #endif
 
 					const float* verts = _clipper->getClippedVertices().buffer();
@@ -486,7 +504,7 @@ namespace spine {
 #if COCOS2D_VERSION < 0x00040000
 					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, _glProgramState, blendFunc, triangles, transform, transformFlags);
 #else
-					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, triangles, transform, transformFlags);
+					cocos2d::TrianglesCommand* batchedTriangles = batch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, triangles, transform, transformFlags, slotProgramState);
 #endif
 
 					if (_effect) {
@@ -505,7 +523,7 @@ namespace spine {
 					}
 				}
 			} else {
-				// Two tints
+				// Two tints. The command copies the vertices to the graphics card, so they have to be complete before it is added.
 
 				if (_clipper->isClipping()) {
 					_clipper->clipTriangles((float*)&trianglesTwoColor.verts[0].position, trianglesTwoColor.indices, trianglesTwoColor.indexCount, (float*)&trianglesTwoColor.verts[0].texCoords, sizeof(V3F_C4B_C4B_T2F) / 4);
@@ -522,18 +540,13 @@ namespace spine {
 					trianglesTwoColor.indices = twoColorBatch->allocateIndices(trianglesTwoColor.indexCount);
 					memcpy(trianglesTwoColor.indices, _clipper->getClippedTriangles().buffer(), sizeof(unsigned short) * _clipper->getClippedTriangles().size());
 
-#if COCOS2D_VERSION < 0x00040000
-					TwoColorTrianglesCommand* batchedTriangles = lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture->getName(), _glProgramState, blendFunc, trianglesTwoColor, transform, transformFlags);
-#else
-					TwoColorTrianglesCommand* batchedTriangles = lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, trianglesTwoColor, transform, transformFlags);
-#endif
 
 					const float* verts = _clipper->getClippedVertices().buffer();
 					const float* uvs = _clipper->getClippedUVs().buffer();
 
 					if (_effect) {
-						V3F_C4B_C4B_T2F* vertex = batchedTriangles->getTriangles().verts;
-						for (int v = 0, vn = batchedTriangles->getTriangles().vertCount, vv = 0; v < vn; ++v, vv += 2, ++vertex) {
+						V3F_C4B_C4B_T2F* vertex = trianglesTwoColor.verts;
+						for (int v = 0, vn = trianglesTwoColor.vertCount, vv = 0; v < vn; ++v, vv += 2, ++vertex) {
 							Color lightCopy = color;
 							Color darkCopy = darkColor;
 							vertex->position.x = verts[vv];
@@ -545,8 +558,8 @@ namespace spine {
 							vertex->color2 = ColorToColor4B(darkCopy);
 						}
 					} else {
-						V3F_C4B_C4B_T2F* vertex = batchedTriangles->getTriangles().verts;
-						for (int v = 0, vn = batchedTriangles->getTriangles().vertCount, vv = 0; v < vn; ++v, vv += 2, ++vertex) {
+						V3F_C4B_C4B_T2F* vertex = trianglesTwoColor.verts;
+						for (int v = 0, vn = trianglesTwoColor.vertCount, vv = 0; v < vn; ++v, vv += 2, ++vertex) {
 							vertex->position.x = verts[vv];
 							vertex->position.y = verts[vv + 1];
 							vertex->texCoords.u = uvs[vv];
@@ -555,17 +568,16 @@ namespace spine {
 							vertex->color2 = darkColor4B;
 						}
 					}
-				} else {
-					
-#if COCOS2D_VERSION < 0x00040000
-					TwoColorTrianglesCommand* batchedTriangles = lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture->getName(), _glProgramState, blendFunc, trianglesTwoColor, transform, transformFlags);
-#else
-					TwoColorTrianglesCommand* batchedTriangles = lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, trianglesTwoColor, transform, transformFlags);
-#endif
 
+#if COCOS2D_VERSION < 0x00040000
+					lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture->getName(), _glProgramState, blendFunc, trianglesTwoColor, transform, transformFlags);
+#else
+					lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, trianglesTwoColor, transform, transformFlags, slotProgramState);
+#endif
+				} else {
 					if (_effect) {
-						V3F_C4B_C4B_T2F* vertex = batchedTriangles->getTriangles().verts;
-						for (int v = 0, vn = batchedTriangles->getTriangles().vertCount; v < vn; ++v, ++vertex) {
+						V3F_C4B_C4B_T2F* vertex = trianglesTwoColor.verts;
+						for (int v = 0, vn = trianglesTwoColor.vertCount; v < vn; ++v, ++vertex) {
 							Color lightCopy = color;
 							Color darkCopy = darkColor;
 							_effect->transform(vertex->position.x, vertex->position.y, vertex->texCoords.u, vertex->texCoords.v, lightCopy, darkCopy);
@@ -573,12 +585,18 @@ namespace spine {
 							vertex->color2 = ColorToColor4B(darkCopy);
 						}
 					} else {
-						V3F_C4B_C4B_T2F* vertex = batchedTriangles->getTriangles().verts;
-						for (int v = 0, vn = batchedTriangles->getTriangles().vertCount; v < vn; ++v, ++vertex) {
+						V3F_C4B_C4B_T2F* vertex = trianglesTwoColor.verts;
+						for (int v = 0, vn = trianglesTwoColor.vertCount; v < vn; ++v, ++vertex) {
 							vertex->color = color4B;
 							vertex->color2 = darkColor4B;
 						}
 					}
+
+#if COCOS2D_VERSION < 0x00040000
+					lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture->getName(), _glProgramState, blendFunc, trianglesTwoColor, transform, transformFlags);
+#else
+					lastTwoColorTrianglesCommand = twoColorBatch->addCommand(renderer, _globalZOrder, attachmentVertices->_texture, blendFunc, trianglesTwoColor, transform, transformFlags, slotProgramState);
+#endif
 				}
 			}
 			_clipper->clipEnd(*slot);
@@ -934,21 +952,36 @@ namespace spine {
 			return startSlotIndex > index || endSlotIndex < index;
 		}
 
+		// Whoever walks through the vertices of all slots has to skip the same slots as transformWorldVertices().
+		bool nothingToDraw(Slot& slot, int startSlotIndex, int endSlotIndex) {
+			Attachment* const attachment = slot.getAttachment();
+			if (!attachment || slotIsOutRange(slot, startSlotIndex, endSlotIndex) || !slot.getBone().isActive()) {
+				return true;
+			}
+			// Clipping has no color
+			if (attachment->getRTTI().isExactly(ClippingAttachment::rtti)) {
+				return false;
+			}
+			if (slot.getColor().a == 0) {
+				return true;
+			}
+			if (attachment->getRTTI().isExactly(RegionAttachment::rtti)) {
+				return static_cast<RegionAttachment*>(attachment)->getColor().a == 0;
+			}
+			if (attachment->getRTTI().isExactly(MeshAttachment::rtti)) {
+				return static_cast<MeshAttachment*>(attachment)->getColor().a == 0;
+			}
+			return false;
+		}
+
 		int computeTotalCoordCount(Skeleton& skeleton, int startSlotIndex, int endSlotIndex) {
 			int coordCount = 0;
 			for (size_t i = 0; i < skeleton.getSlots().size(); ++i) {
 				Slot& slot = *skeleton.getSlots()[i];
+				if (nothingToDraw(slot, startSlotIndex, endSlotIndex)) {
+					continue;
+				}
 				Attachment* const attachment = slot.getAttachment();
-				if (!attachment) {
-					continue;
-				}
-				if (slotIsOutRange(slot, startSlotIndex, endSlotIndex)) {
-					continue;
-				}
-					// Early exit if slot is invisible
-				if (slot.getColor().a == 0) {
-					continue;
-				}
 				if (attachment->getRTTI().isExactly(RegionAttachment::rtti)) {
 					coordCount += 8;
 				}
@@ -968,16 +1001,10 @@ namespace spine {
 #endif
 			for (size_t i = 0; i < skeleton.getSlots().size(); ++i) {
 				/*const*/ Slot& slot = *skeleton.getDrawOrder()[i]; // match the draw order of SkeletonRenderer::Draw
+				if (nothingToDraw(slot, startSlotIndex, endSlotIndex)) {
+					continue;
+				}
 				Attachment* const attachment = slot.getAttachment();
-				if (!attachment) {
-					continue;
-				}
-				if (slotIsOutRange(slot, startSlotIndex, endSlotIndex)) {
-					continue;
-				}
-				if (slot.getColor().a == 0) {
-					continue;
-				}
 				if (attachment->getRTTI().isExactly(RegionAttachment::rtti)) {
 					RegionAttachment* const regionAttachment = static_cast<RegionAttachment*>(attachment);
 					assert(dstPtr + 8 <= dstEnd);

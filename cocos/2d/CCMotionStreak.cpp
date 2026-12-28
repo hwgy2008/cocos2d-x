@@ -41,12 +41,19 @@ MotionStreak::MotionStreak()
     _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
     _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
 
-    auto& pipelineDescriptor = _customCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelineDescriptor.programState = _programState;
-    _mvpMatrixLocaiton = pipelineDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    _textureLocation = pipelineDescriptor.programState->getUniformLocation("u_texture");
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    MotionStreak::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+}
+
+void MotionStreak::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    _mvpMatrixLocaiton = _programState->getUniformLocation("u_MVPMatrix");
+    _textureLocation = _programState->getUniformLocation("u_texture");
     
     auto vertexLayout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
@@ -58,14 +65,14 @@ MotionStreak::MotionStreak()
     iter = attributeInfo.find("a_texCoord");
     if(iter != attributeInfo.end())
     {
-        vertexLayout->setAttribute("a_texCoord", iter->second.location, backend::VertexFormat::FLOAT2, 2 * sizeof(float), false);
+        vertexLayout->setAttribute("a_texCoord", iter->second.location, backend::VertexFormat::FLOAT2, offsetof(V2F_C4B_T2F, texCoords), false);
     }
     iter = attributeInfo.find("a_color");
     if(iter != attributeInfo.end())
     {
-        vertexLayout->setAttribute("a_color", iter->second.location, backend::VertexFormat::UBYTE4, 4 * sizeof(float), true);
+        vertexLayout->setAttribute("a_color", iter->second.location, backend::VertexFormat::UBYTE4, offsetof(V2F_C4B_T2F, colors), true);
     }
-    vertexLayout->setLayout(4 * sizeof(float) + 4 * sizeof(uint8_t));
+    vertexLayout->setLayout(sizeof(V2F_C4B_T2F));
 }
 
 MotionStreak::~MotionStreak()
@@ -403,15 +410,15 @@ void MotionStreak::draw(Renderer *renderer, const Mat4 &transform, uint32_t flag
     Mat4 finalMat = projectionMat * transform;
     programState->setUniform(_mvpMatrixLocaiton, finalMat.m, sizeof(Mat4));
 
-    unsigned int offset = 0;
-    unsigned int vertexSize = sizeof(Vec2) + sizeof(Vec2) + sizeof(uint8_t) * 4;
+    _vertexData.resize(drawCount);
     for (unsigned int i = 0; i < drawCount; ++i)
     {
-        offset = i * vertexSize;
-        _customCommand.updateVertexBuffer(&_vertices[i], offset, sizeof(_vertices[0]));
-        _customCommand.updateVertexBuffer(&_texCoords[i], offset + sizeof(_vertices[0]), sizeof(_texCoords[0]) );
-        _customCommand.updateVertexBuffer(&_colorPointer[i * 4], offset + sizeof(_vertices[0]) + sizeof(_texCoords[0]), 4 * sizeof(uint8_t));
+        auto color = &_colorPointer[i * 4];
+        _vertexData[i].vertices = _vertices[i];
+        _vertexData[i].colors = Color4B(color[0], color[1], color[2], color[3]);
+        _vertexData[i].texCoords = _texCoords[i];
     }
+    _customCommand.updateVertexBuffer(_vertexData.data(), 0, sizeof(_vertexData[0]) * drawCount);
 }
 
 NS_CC_END

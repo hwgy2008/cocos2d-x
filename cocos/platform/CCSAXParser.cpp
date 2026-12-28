@@ -89,14 +89,9 @@ bool SAXParser::parse(const char* xmlData, size_t dataLength)
 
 bool SAXParser::parse(const std::string& filename)
 {
-    bool ret = false;
-    Data data = FileUtils::getInstance()->getDataFromFile(filename);
-    if (!data.isNull())
-    {
-        ret = parseIntrusive((char*)data.getBytes(), data.getSize());
-    }
-
-    return ret;
+    // The parser needs a terminating zero, which a string has and Data does not.
+    std::string text = FileUtils::getInstance()->getStringFromFile(filename);
+    return !text.empty() && parseIntrusive(&text.front(), text.size());
 }
 
 bool SAXParser::parseIntrusive(char* xmlData, size_t dataLength)

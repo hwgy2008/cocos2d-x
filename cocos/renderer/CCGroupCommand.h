@@ -27,6 +27,7 @@
 #ifndef _CC_GROUPCOMMAND_H_
 #define _CC_GROUPCOMMAND_H_
 
+#include <functional>
 #include <vector>
 #include <unordered_map>
 
@@ -75,9 +76,23 @@ public:
     
     /**called by renderer, get the group ID.*/
     int getRenderQueueID() const { return _renderQueueID; }
+
+    /**
+     * What happens before anything of the group is rendered and after all of it, like setting a render target or clipping.
+     * A command in the group cannot do that: 3D commands and those with a negative global order come before it.
+     * They must not call the graphics API.
+     */
+    void setCallbacks(std::function<void()> onBegin, std::function<void()> onEnd)
+    {
+        _onBegin = std::move(onBegin);
+        _onEnd = std::move(onEnd);
+    }
     
 protected:
+    friend class Renderer;
     int _renderQueueID;
+    std::function<void()> _onBegin;
+    std::function<void()> _onEnd;
 };
 
 NS_CC_END

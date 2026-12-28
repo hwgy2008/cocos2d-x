@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include "2d/CCRenderTexture.h"
 
 #include "base/ccUtils.h"
+#include "base/CCRefPtr.h"
 #include "platform/CCFileUtils.h"
 #include "base/CCEventType.h"
 #include "base/CCConfiguration.h"
@@ -44,15 +45,6 @@ NS_CC_BEGIN
 // implementation RenderTexture
 RenderTexture::RenderTexture()
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    // Listen this event to save render texture before come to background.
-    // Then it can be restored after coming to foreground on Android.
-    auto toBackgroundListener = EventListenerCustom::create(EVENT_COME_TO_BACKGROUND, CC_CALLBACK_1(RenderTexture::listenToBackground, this));
-    _eventDispatcher->addEventListenerWithSceneGraphPriority(toBackgroundListener, this);
-
-    auto toForegroundListener = EventListenerCustom::create(EVENT_COME_TO_FOREGROUND, CC_CALLBACK_1(RenderTexture::listenToForeground, this));
-    _eventDispatcher->addEventListenerWithSceneGraphPriority(toForegroundListener, this);
-#endif
 }
 
 RenderTexture::~RenderTexture()
@@ -60,57 +52,20 @@ RenderTexture::~RenderTexture()
     CC_SAFE_RELEASE(_sprite);
     CC_SAFE_RELEASE(_texture2DCopy);
     CC_SAFE_RELEASE(_depthStencilTexture);
-    CC_SAFE_RELEASE(_UITextureImage);
 }
 
 void RenderTexture::listenToBackground(EventCustom* /*event*/)
 {
-    // We have not found a way to dispatch the enter background message before the texture data are destroyed.
-    // So we disable this pair of message handler at present.
+    // The engine saves every render target by itself when the app goes to the background.
 #if CC_ENABLE_CACHE_TEXTURE_DATA
-    // to get the rendered texture data
-    auto func = [&](Image* uiTextureImage){
-        if (uiTextureImage)
-        {
-            CC_SAFE_RELEASE(_UITextureImage);
-            _UITextureImage = uiTextureImage;
-            CC_SAFE_RETAIN(_UITextureImage);
-            const Size& s = _texture2D->getContentSizeInPixels();
-            VolatileTextureMgr::addDataTexture(_texture2D, uiTextureImage->getData(), s.width * s.height * 4, backend::PixelFormat::RGBA8888, s);
-
-            if ( _texture2DCopy )
-            {
-                VolatileTextureMgr::addDataTexture(_texture2DCopy, uiTextureImage->getData(), s.width * s.height * 4, backend::PixelFormat::RGBA8888, s);
-            }
-        }
-        else
-        {
-            CCLOG("Cache rendertexture failed!");
-        }
-        CC_SAFE_RELEASE(uiTextureImage);
-    };
-    auto callback = std::bind(func, std::placeholders::_1);
-    newImage(callback, false);
-
+    VolatileTextureMgr::saveRenderTarget(_texture2D);
+    VolatileTextureMgr::saveRenderTarget(_texture2DCopy);
 #endif
 }
 
 void RenderTexture::listenToForeground(EventCustom* /*event*/)
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    const Size& s = _texture2D->getContentSizeInPixels();
-    //TODO new-renderer: field _depthAndStencilFormat removal
-//    if (_depthAndStencilFormat != 0)
-//    {
-//        setupDepthAndStencil(s.width, s.height);
-//    }
-    
-    _texture2D->setAntiAliasTexParameters();
-    if(_texture2DCopy)
-    {
-        _texture2DCopy->setAntiAliasTexParameters();
-    }
-#endif
+    // Nothing is left to do: framebuffers and samplers come back with the texture.
 }
 
 RenderTexture * RenderTexture::create(int w, int h, backend::PixelFormat eFormat)
@@ -310,7 +265,7 @@ void RenderTexture::beginWithClear(float r, float g, float b, float a, float dep
     setClearStencil(stencilValue);
     setClearFlags(flags);
     begin();
-    Director::getInstance()->getRenderer()->clear(_clearFlags, _clearColor, _clearDepth, _clearStencil, _globalZOrder);
+    Director::getInstance()->getRenderer()->clear(_clearFlags, _clearColor, _clearDepth, _clearStencil, Renderer::FIRST_IN_GROUP);
 }
 
 void RenderTexture::clear(float r, float g, float b, float a)
@@ -416,7 +371,9 @@ bool RenderTexture::saveToFileAsNonPMA(const std::string& fileName, Image::Forma
     _saveToFileCommand.init(_globalZOrder);
     _saveToFileCommand.func = CC_CALLBACK_0(RenderTexture::onSaveToFile, this, fullpath, isRGBA, true);
 
-    Director::getInstance()->getRenderer()->addCommand(&_saveToFileCommand);
+    auto renderer = Director::getInstance()->getRenderer();
+    renderer->addCommand(&_saveToFileCommand);
+    renderer->renderIfOutsideOfScene();
     return true;
 }
 
@@ -433,13 +390,18 @@ bool RenderTexture::saveToFile(const std::string& fileName, Image::Format format
     _saveToFileCommand.init(_globalZOrder);
     _saveToFileCommand.func = CC_CALLBACK_0(RenderTexture::onSaveToFile, this, fullpath, isRGBA, false);
     
-    Director::getInstance()->getRenderer()->addCommand(&_saveToFileCommand);
+    auto renderer = Director::getInstance()->getRenderer();
+    renderer->addCommand(&_saveToFileCommand);
+    renderer->renderIfOutsideOfScene();
     return true;
 }
 
 void RenderTexture::onSaveToFile(const std::string& filename, bool isRGBA, bool forceNonPMA)
 {
-    auto callbackFunc = [&, filename, isRGBA, forceNonPMA](Image* image){
+    // The image is written in a later frame, and this object is passed to the callback then.
+    RefPtr<RenderTexture> self(this);
+    auto saveFileCallback = _saveFileCallback;
+    auto callbackFunc = [self, saveFileCallback, filename, isRGBA, forceNonPMA](Image* image){
         if (image)
         {
             if (forceNonPMA && image->hasPremultipliedAlpha())
@@ -448,17 +410,27 @@ void RenderTexture::onSaveToFile(const std::string& filename, bool isRGBA, bool 
             }
             image->saveToFile(filename, !isRGBA);
         }
-        if(_saveFileCallback)
+        if(saveFileCallback)
         {
-            _saveFileCallback(this, filename);
+            saveFileCallback(self, filename);
         }
         CC_SAFE_DELETE(image);
     };
-    newImage(callbackFunc);
+    newImageAsync(callbackFunc);
 }
 
 /* get buffer as Image */
 void RenderTexture::newImage(std::function<void(Image*)> imageCallback, bool flipImage)
+{
+    readImage(imageCallback, flipImage, true);
+}
+
+void RenderTexture::newImageAsync(std::function<void(Image*)> imageCallback, bool flipImage)
+{
+    readImage(imageCallback, flipImage, false);
+}
+
+void RenderTexture::readImage(const std::function<void(Image*)>& imageCallback, bool flipImage, bool wait)
 {
     CCASSERT(_pixelFormat == backend::PixelFormat::RGBA8888, "only RGBA8888 can be saved as image");
 
@@ -475,15 +447,22 @@ void RenderTexture::newImage(std::function<void(Image*)> imageCallback, bool fli
     int savedBufferWidth = (int)s.width;
     int savedBufferHeight = (int)s.height;
     
-    Image *image = new (std::nothrow) Image();
-    
-    auto initCallback = [&, savedBufferWidth, savedBufferHeight, imageCallback](Image* image, const unsigned char* tempData){
-        image->initWithRawData(tempData, savedBufferWidth * savedBufferHeight * 4, savedBufferWidth, savedBufferHeight, 8, _texture2D->hasPremultipliedAlpha());
+    // Holds the texture, not this object: the answer of an asynchronous read may come after it was destroyed.
+    RefPtr<Texture2D> texture(_texture2D);
+    auto callback = [texture, imageCallback](const std::shared_ptr<void>& data, std::size_t width, std::size_t height) {
+        if (data == nullptr)
+        {
+            CCLOG("cocos2d: RenderTexture: reading the texture failed");
+            imageCallback(nullptr);
+            return;
+        }
+        Image *image = new (std::nothrow) Image();
+        image->initWithSharedPixels(data, (int)width, (int)height, texture->hasPremultipliedAlpha());
         imageCallback(image);
     };
-    auto callback = std::bind(initCallback, image, std::placeholders::_1);
     
-    _texture2D->getBackendTexture()->getBytes(0, 0, savedBufferWidth, savedBufferHeight, flipImage, callback);
+    auto backendTexture = _texture2D->getBackendTexture();
+    backendTexture->getSharedBytes(0, 0, savedBufferWidth, savedBufferHeight, flipImage, callback, wait);
     
 //    do
 //    {
@@ -509,7 +488,7 @@ void RenderTexture::draw(Renderer *renderer, const Mat4 &transform, uint32_t fla
         begin();
 
         //clear screen
-        Director::getInstance()->getRenderer()->clear(_clearFlags, _clearColor, _clearDepth, _clearStencil, _globalZOrder);
+        Director::getInstance()->getRenderer()->clear(_clearFlags, _clearColor, _clearDepth, _clearStencil, Renderer::FIRST_IN_GROUP);
 
         //! make sure all children are drawn
         sortAllChildren();
@@ -558,17 +537,12 @@ void RenderTexture::onBegin()
     viewport.origin.x = (_fullRect.origin.x - _rtTextureRect.origin.x) * viewPortRectWidthRatio;
     viewport.origin.y = (_fullRect.origin.y - _rtTextureRect.origin.y) * viewPortRectHeightRatio;
 
-    Renderer *renderer =  director->getRenderer();
-    
-    _oldViewport = renderer->getViewport();
-    renderer->setViewPort(viewport.origin.x, viewport.origin.y, viewport.size.width, viewport.size.height);
-
-    _oldColorAttachment = renderer->getColorAttachment();
-    _oldDepthAttachment = renderer->getDepthAttachment();
-    _oldStencilAttachment = renderer->getStencilAttachment();
-    _oldRenderTargetFlag = renderer->getRenderTargetFlag();
-
-    renderer->setRenderTarget(_renderTargetFlags, _texture2D, _depthStencilTexture, _depthStencilTexture);
+    Viewport targetViewport;
+    targetViewport.x = viewport.origin.x;
+    targetViewport.y = viewport.origin.y;
+    targetViewport.w = viewport.size.width;
+    targetViewport.h = viewport.size.height;
+    director->getRenderer()->pushRenderTarget(_renderTargetFlags, _texture2D, _depthStencilTexture, _depthStencilTexture, targetViewport);
 }
 
 void RenderTexture::onEnd()
@@ -577,9 +551,7 @@ void RenderTexture::onEnd()
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION, _oldProjMatrix);
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _oldTransMatrix);
     
-    Renderer *renderer =  Director::getInstance()->getRenderer();
-    renderer->setViewPort(_oldViewport.x, _oldViewport.y, _oldViewport.w, _oldViewport.h);
-    renderer->setRenderTarget(_oldRenderTargetFlag, _oldColorAttachment, _oldDepthAttachment, _oldStencilAttachment);
+    director->getRenderer()->popRenderTarget();
 }
 
 void RenderTexture::begin()
@@ -611,30 +583,25 @@ void RenderTexture::begin()
     }
 
     _groupCommand.init(_globalZOrder);
+    _groupCommand.setCallbacks([this] { onBegin(); }, [this] { onEnd(); });
 
     Renderer *renderer =  Director::getInstance()->getRenderer();
     renderer->addCommand(&_groupCommand);
     renderer->pushGroup(_groupCommand.getRenderQueueID());
-
-    _beginCommand.init(_globalZOrder);
-    _beginCommand.func = CC_CALLBACK_0(RenderTexture::onBegin, this);
-    renderer->addCommand(&_beginCommand);
 }
 
 void RenderTexture::end()
 {
-    _endCommand.init(_globalZOrder);
-    _endCommand.func = CC_CALLBACK_0(RenderTexture::onEnd, this);
-
     Director* director = Director::getInstance();
     CCASSERT(nullptr != director, "Director is null when setting matrix stack");
     
     Renderer *renderer = director->getRenderer();
-    renderer->addCommand(&_endCommand);
     renderer->popGroup();
 
     director->popMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     director->popMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
+
+    renderer->renderIfOutsideOfScene();
 }
 
 void RenderTexture::setClearFlags(ClearFlag clearFlags)
@@ -650,19 +617,17 @@ void RenderTexture::setClearFlags(ClearFlag clearFlags)
 void RenderTexture::clearColorAttachment()
 {
     auto renderer = Director::getInstance()->getRenderer();
-    _beforeClearAttachmentCommand.func = [=]() -> void {
-        _oldColorAttachment = renderer->getColorAttachment();
-        renderer->setRenderTarget(RenderTargetFlag::COLOR, _texture2D, nullptr, nullptr);
-    };
-    renderer->addCommand(&_beforeClearAttachmentCommand);
-
-    Color4F color(0.f, 0.f, 0.f, 0.f);
-    renderer->clear(ClearFlag::COLOR, color, 1, 0, _globalZOrder);
-
-    _afterClearAttachmentCommand.func = [=]() -> void {
-        renderer->setRenderTarget(RenderTargetFlag::COLOR, _oldColorAttachment, nullptr, nullptr);
-    };
-    renderer->addCommand(&_afterClearAttachmentCommand);
+    _clearGroupCommand.init(_globalZOrder);
+    _clearGroupCommand.setCallbacks([this, renderer]() {
+        renderer->pushRenderTarget(RenderTargetFlag::COLOR, _texture2D, nullptr, nullptr, renderer->getViewport());
+    }, [renderer]() {
+        renderer->popRenderTarget();
+    });
+    renderer->addCommand(&_clearGroupCommand);
+    renderer->pushGroup(_clearGroupCommand.getRenderQueueID());
+    renderer->clear(ClearFlag::COLOR, Color4F(0.f, 0.f, 0.f, 0.f), 1, 0, Renderer::FIRST_IN_GROUP);
+    renderer->popGroup();
+    renderer->renderIfOutsideOfScene();
 }
 
 NS_CC_END

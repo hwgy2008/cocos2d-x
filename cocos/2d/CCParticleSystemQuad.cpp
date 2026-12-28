@@ -47,12 +47,19 @@ NS_CC_BEGIN
 
 ParticleSystemQuad::ParticleSystemQuad()
 {
-    auto& pipelieDescriptor = _quadCommand.getPipelineDescriptor();
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
-    _programState = new (std::nothrow) backend::ProgramState(program);
-    pipelieDescriptor.programState = _programState;
-    _mvpMatrixLocaiton = pipelieDescriptor.programState->getUniformLocation("u_MVPMatrix");
-    _textureLocation = pipelieDescriptor.programState->getUniformLocation("u_texture");
+    auto programState = new (std::nothrow) backend::ProgramState(program);
+    ParticleSystemQuad::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+}
+
+void ParticleSystemQuad::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _quadCommand.setProgramState(_programState);
+    _mvpMatrixLocaiton = _programState->getUniformLocation("u_MVPMatrix");
+    _textureLocation = _programState->getUniformLocation("u_texture");
     
     auto vertexLayout = _programState->getVertexLayout();
     const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
@@ -78,8 +85,10 @@ ParticleSystemQuad::~ParticleSystemQuad()
 {
     if (nullptr == _batchNode)
     {
-        CC_SAFE_FREE(_quads);
-        CC_SAFE_FREE(_indices);
+        Renderer::freeAfterRendering(_quads);
+        Renderer::freeAfterRendering(_indices);
+        _quads = nullptr;
+        _indices = nullptr;
     }
 }
 
@@ -135,12 +144,6 @@ bool ParticleSystemQuad::initWithTotalParticles(int numberOfParticles)
 
         initIndices();
 //        setupVBO();
-
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-        // Need to listen the event only when not use batchnode, because it will use VBO
-        auto listener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, CC_CALLBACK_1(ParticleSystemQuad::listenRendererRecreated, this));
-        _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
-#endif
 
         return true;
     }
@@ -276,6 +279,16 @@ inline void updatePosWithParticle(V3F_C4B_T2F_Quad *quad, const Vec2& newPositio
     float x = newPosition.x;
     float y = newPosition.y;
     
+    if (rotation == 0)
+    {
+        // Most particles do not turn, and the sine and the cosine take longer than all the rest.
+        quad->bl.vertices.x = quad->tl.vertices.x = x1 + x;
+        quad->br.vertices.x = quad->tr.vertices.x = x2 + x;
+        quad->bl.vertices.y = quad->br.vertices.y = y1 + y;
+        quad->tl.vertices.y = quad->tr.vertices.y = y2 + y;
+        return;
+    }
+
     float r = (float)-CC_DEGREES_TO_RADIANS(rotation);
     float cr = cosf(r);
     float sr = sinf(r);
@@ -334,106 +347,68 @@ void ParticleSystemQuad::updateParticleQuads()
         startQuad = &(_quads[0]);
     }
     
+    // Position and color are written together, so that the memory of the quads is only gone through once.
+    const auto setColor = [this](V3F_C4B_T2F_Quad* quad, int i) {
+        const float r = _particleData.colorR[i], g = _particleData.colorG[i], b = _particleData.colorB[i], a = _particleData.colorA[i];
+        Color4B color;
+        if (_opacityModifyRGB)
+        {
+            color.r = r * a * 255;
+            color.g = g * a * 255;
+            color.b = b * a * 255;
+        }
+        else
+        {
+            color.r = r * 255;
+            color.g = g * 255;
+            color.b = b * 255;
+        }
+        color.a = a * 255;
+        quad->bl.colors = quad->br.colors = quad->tl.colors = quad->tr.colors = color;
+    };
+    const float* startX = _particleData.startPosX;
+    const float* startY = _particleData.startPosY;
+    const float* x = _particleData.posx;
+    const float* y = _particleData.posy;
+    const float* s = _particleData.size;
+    const float* r = _particleData.rotation;
+
     if( _positionType == PositionType::FREE )
     {
         Vec3 p1(currentPosition.x, currentPosition.y, 0);
-        Mat4 worldToNodeTM = getWorldToNodeTransform();
+        const Mat4 worldToNodeTM = getWorldToNodeTransform();
         worldToNodeTM.transformPoint(&p1);
-        Vec3 p2;
         Vec2 newPos;
-        float* startX = _particleData.startPosX;
-        float* startY = _particleData.startPosY;
-        float* x = _particleData.posx;
-        float* y = _particleData.posy;
-        float* s = _particleData.size;
-        float* r = _particleData.rotation;
-        V3F_C4B_T2F_Quad* quadStart = startQuad;
-        for (int i = 0 ; i < _particleCount; ++i, ++startX, ++startY, ++x, ++y, ++quadStart, ++s, ++r)
+        for (int i = 0 ; i < _particleCount; ++i)
         {
-            p2.set(*startX, *startY, 0);
-            worldToNodeTM.transformPoint(&p2);
-            newPos.set(*x,*y);
-            p2 = p1 - p2;
-            newPos.x -= p2.x - pos.x;
-            newPos.y -= p2.y - pos.y;
-            updatePosWithParticle(quadStart, newPos, *s, *r);
+            // the same as transformPoint(), without the third dimension
+            const float startInNodeX = startX[i] * worldToNodeTM.m[0] + startY[i] * worldToNodeTM.m[4] + worldToNodeTM.m[12];
+            const float startInNodeY = startX[i] * worldToNodeTM.m[1] + startY[i] * worldToNodeTM.m[5] + worldToNodeTM.m[13];
+            newPos.x = x[i] - ((p1.x - startInNodeX) - pos.x);
+            newPos.y = y[i] - ((p1.y - startInNodeY) - pos.y);
+            updatePosWithParticle(startQuad + i, newPos, s[i], r[i]);
+            setColor(startQuad + i, i);
         }
     }
     else if( _positionType == PositionType::RELATIVE )
     {
         Vec2 newPos;
-        float* startX = _particleData.startPosX;
-        float* startY = _particleData.startPosY;
-        float* x = _particleData.posx;
-        float* y = _particleData.posy;
-        float* s = _particleData.size;
-        float* r = _particleData.rotation;
-        V3F_C4B_T2F_Quad* quadStart = startQuad;
-        for (int i = 0 ; i < _particleCount; ++i, ++startX, ++startY, ++x, ++y, ++quadStart, ++s, ++r)
+        for (int i = 0 ; i < _particleCount; ++i)
         {
-            newPos.set(*x, *y);
-            newPos.x = *x - (currentPosition.x - *startX);
-            newPos.y = *y - (currentPosition.y - *startY);
-            newPos += pos;
-            updatePosWithParticle(quadStart, newPos, *s, *r);
+            newPos.x = x[i] - (currentPosition.x - startX[i]) + pos.x;
+            newPos.y = y[i] - (currentPosition.y - startY[i]) + pos.y;
+            updatePosWithParticle(startQuad + i, newPos, s[i], r[i]);
+            setColor(startQuad + i, i);
         }
     }
     else
     {
         Vec2 newPos;
-        float* startX = _particleData.startPosX;
-        float* startY = _particleData.startPosY;
-        float* x = _particleData.posx;
-        float* y = _particleData.posy;
-        float* s = _particleData.size;
-        float* r = _particleData.rotation;
-        V3F_C4B_T2F_Quad* quadStart = startQuad;
-        for (int i = 0 ; i < _particleCount; ++i, ++startX, ++startY, ++x, ++y, ++quadStart, ++s, ++r)
+        for (int i = 0 ; i < _particleCount; ++i)
         {
-            newPos.set(*x + pos.x, *y + pos.y);
-            updatePosWithParticle(quadStart, newPos, *s, *r);
-        }
-    }
-    
-    //set color
-    if(_opacityModifyRGB)
-    {
-        V3F_C4B_T2F_Quad* quad = startQuad;
-        float* r = _particleData.colorR;
-        float* g = _particleData.colorG;
-        float* b = _particleData.colorB;
-        float* a = _particleData.colorA;
-        
-        for (int i = 0; i < _particleCount; ++i,++quad,++r,++g,++b,++a)
-        {
-            uint8_t colorR = *r * *a * 255;
-            uint8_t colorG = *g * *a * 255;
-            uint8_t colorB = *b * *a * 255;
-            uint8_t colorA = *a * 255;
-            quad->bl.colors.set(colorR, colorG, colorB, colorA);
-            quad->br.colors.set(colorR, colorG, colorB, colorA);
-            quad->tl.colors.set(colorR, colorG, colorB, colorA);
-            quad->tr.colors.set(colorR, colorG, colorB, colorA);
-        }
-    }
-    else
-    {
-        V3F_C4B_T2F_Quad* quad = startQuad;
-        float* r = _particleData.colorR;
-        float* g = _particleData.colorG;
-        float* b = _particleData.colorB;
-        float* a = _particleData.colorA;
-        
-        for (int i = 0; i < _particleCount; ++i,++quad,++r,++g,++b,++a)
-        {
-            uint8_t colorR = *r * 255;
-            uint8_t colorG = *g * 255;
-            uint8_t colorB = *b * 255;
-            uint8_t colorA = *a * 255;
-            quad->bl.colors.set(colorR, colorG, colorB, colorA);
-            quad->br.colors.set(colorR, colorG, colorB, colorA);
-            quad->tl.colors.set(colorR, colorG, colorB, colorA);
-            quad->tr.colors.set(colorR, colorG, colorB, colorA);
+            newPos.set(x[i] + pos.x, y[i] + pos.y);
+            updatePosWithParticle(startQuad + i, newPos, s[i], r[i]);
+            setColor(startQuad + i, i);
         }
     }
 }
@@ -447,8 +422,8 @@ void ParticleSystemQuad::draw(Renderer *renderer, const Mat4 &transform, uint32_
         auto programState = _quadCommand.getPipelineDescriptor().programState;
         programState->setTexture(_textureLocation, 0, _texture->getBackendTexture());
         
-        cocos2d::Mat4 projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-        programState->setUniform(_mvpMatrixLocaiton, projectionMat.m, sizeof(projectionMat.m));
+        const auto& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+        programState->setSharedUniform(_mvpMatrixLocaiton, projectionMat.m, sizeof(projectionMat.m), Director::getInstance()->getProjectionId());
         
         _quadCommand.init(_globalZOrder, _texture, _blendFunc, _quads, _particleCount, transform, flags);
         renderer->addCommand(&_quadCommand);
@@ -471,30 +446,21 @@ void ParticleSystemQuad::setTotalParticles(int tp)
             CCLOG("Particle system: not enough memory");
             return;
         }
-        V3F_C4B_T2F_Quad* quadsNew = (V3F_C4B_T2F_Quad*)realloc(_quads, quadsSize);
-        unsigned short* indicesNew = (unsigned short*)realloc(_indices, indicesSize);
-
-        if (quadsNew && indicesNew)
+        // Cleared, and the old ones may still be drawn.
+        auto quadsNew = (V3F_C4B_T2F_Quad*)calloc(1, quadsSize);
+        auto indicesNew = (unsigned short*)calloc(1, indicesSize);
+        if (!quadsNew || !indicesNew)
         {
-            // Assign pointers
-            _quads = quadsNew;
-            _indices = indicesNew;
-
-            // Clear the memory
-            memset(_quads, 0, quadsSize);
-            memset(_indices, 0, indicesSize);
-            
-            _allocatedParticles = tp;
-        }
-        else
-        {
-            // Out of memory, failed to resize some array
-            if (quadsNew) _quads = quadsNew;
-            if (indicesNew) _indices = indicesNew;
-
             CCLOG("Particle system: out of memory");
+            free(quadsNew);
+            free(indicesNew);
             return;
         }
+        Renderer::freeAfterRendering(_quads);
+        Renderer::freeAfterRendering(_indices);
+        _quads = quadsNew;
+        _indices = indicesNew;
+        _allocatedParticles = tp;
 
         _totalParticles = tp;
 
@@ -528,26 +494,15 @@ void ParticleSystemQuad::setTotalParticles(int tp)
 
 void ParticleSystemQuad::listenRendererRecreated(EventCustom* /*event*/)
 {
-    //when comes to foreground in android, _buffersVBO and _VAOname is a wild handle
-    //before recreating, we need to reset them to 0
-//    memset(_buffersVBO, 0, sizeof(_buffersVBO));
-//    if (Configuration::getInstance()->supportsShareableVAO())
-//    {
-//        _VAOname = 0;
-//        setupVBOandVAO();
-//    }
-//    else
-//    {
-//        setupVBO();
-//    }
+    // Nothing to do, buffers restore themselves.
 }
 
 bool ParticleSystemQuad::allocMemory()
 {
     CCASSERT( !_batchNode, "Memory should not be alloced when not using batchNode");
 
-    CC_SAFE_FREE(_quads);
-    CC_SAFE_FREE(_indices);
+    Renderer::freeAfterRendering(_quads);
+    Renderer::freeAfterRendering(_indices);
 
     _quads = (V3F_C4B_T2F_Quad*)malloc(_totalParticles * sizeof(V3F_C4B_T2F_Quad));
     _indices = (unsigned short*)malloc(_totalParticles * 6 * sizeof(unsigned short));
@@ -555,8 +510,10 @@ bool ParticleSystemQuad::allocMemory()
     if( !_quads || !_indices) 
     {
         CCLOG("cocos2d: Particle system: not enough memory");
-        CC_SAFE_FREE(_quads);
-        CC_SAFE_FREE(_indices);
+        Renderer::freeAfterRendering(_quads);
+        Renderer::freeAfterRendering(_indices);
+        _quads = nullptr;
+        _indices = nullptr;
 
         return false;
     }
@@ -591,8 +548,10 @@ void ParticleSystemQuad::setBatchNode(ParticleBatchNode * batchNode)
             V3F_C4B_T2F_Quad *quad = &(batchQuads[_atlasIndex] );
             memcpy( quad, _quads, _totalParticles * sizeof(_quads[0]) );
 
-            CC_SAFE_FREE(_quads);
-            CC_SAFE_FREE(_indices);
+            Renderer::freeAfterRendering(_quads);
+            Renderer::freeAfterRendering(_indices);
+            _quads = nullptr;
+            _indices = nullptr;
         }
     }
 }

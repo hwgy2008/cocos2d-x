@@ -42,56 +42,6 @@ NS_CC_BEGIN
 //  kProgressTextureCoords holds points {0,1} {0,0} {1,0} {1,1} we can represent it as bits
 const char kProgressTextureCoords = 0x4b;
 
-namespace
-{
-    backend::ProgramState* initPipelineDescriptor(cocos2d::CustomCommand& command, bool ridal, backend::UniformLocation &locMVP, backend::UniformLocation &locTexture)
-    {
-        auto& pipelieDescriptor = command.getPipelineDescriptor();
-        auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR);
-        auto programState = new (std::nothrow) backend::ProgramState(program);
-        CC_SAFE_RELEASE(pipelieDescriptor.programState);
-        pipelieDescriptor.programState = programState;
-        
-        //set vertexLayout according to V2F_C4B_T2F structure
-        auto vertexLayout = programState->getVertexLayout();
-        const auto& attributeInfo = programState->getProgram()->getActiveAttributes();
-        auto iter = attributeInfo.find("a_position");
-        if(iter != attributeInfo.end())
-        {
-            vertexLayout->setAttribute("a_position", iter->second.location, backend::VertexFormat::FLOAT2, 0, false);
-        }
-        iter = attributeInfo.find("a_texCoord");
-        if(iter != attributeInfo.end())
-        {
-            vertexLayout->setAttribute("a_texCoord", iter->second.location, backend::VertexFormat::FLOAT2, offsetof(V2F_C4B_T2F, texCoords), false);
-        }
-        iter = attributeInfo.find("a_color");
-        if(iter != attributeInfo.end())
-        {
-            vertexLayout->setAttribute("a_color", iter->second.location, backend::VertexFormat::UBYTE4, offsetof(V2F_C4B_T2F, colors), true);
-        }
-        vertexLayout->setLayout(sizeof(V2F_C4B_T2F));
-
-        if (ridal)
-        {
-            command.setDrawType(CustomCommand::DrawType::ELEMENT);
-            command.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
-        }
-        else
-        {
-            command.setDrawType(CustomCommand::DrawType::ARRAY);
-            command.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
-        }
-
-
-        locMVP = programState->getUniformLocation("u_MVPMatrix");
-        locTexture = programState->getUniformLocation("u_texture");
-
-        return programState;
-    }
-}
-
-
 ProgressTimer* ProgressTimer::create(Sprite* sp)
 {
     ProgressTimer *progressTimer = new (std::nothrow) ProgressTimer();
@@ -112,19 +62,52 @@ bool ProgressTimer::initWithSprite(Sprite* sp)
     setBarChangeRate(Vec2(1,1));
     setSprite(sp);
 
-    CC_SAFE_RELEASE(_programState);
-    CC_SAFE_RELEASE(_programState2);
-    _programState = initPipelineDescriptor(_customCommand, true, _locMVP1, _locTex1); 
-    _programState2 = initPipelineDescriptor(_customCommand2, false, _locMVP2, _locTex2);
-    
+    auto programState = new (std::nothrow) backend::ProgramState(backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR));
+    ProgressTimer::setProgramState(programState);
+    CC_SAFE_RELEASE(programState);
+
+    _customCommand.setDrawType(CustomCommand::DrawType::ELEMENT);
+    _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
+    _customCommand2.setDrawType(CustomCommand::DrawType::ARRAY);
+    _customCommand2.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
+
     return true;
+}
+
+void ProgressTimer::setProgramState(backend::ProgramState* programState)
+{
+    CCASSERT(programState, "programState should not be nullptr");
+    Node::setProgramState(programState);
+    _customCommand.setProgramState(_programState);
+    _customCommand2.setProgramState(_programState);
+
+    //set vertexLayout according to V2F_C4B_T2F structure
+    auto vertexLayout = _programState->getVertexLayout();
+    const auto& attributeInfo = _programState->getProgram()->getActiveAttributes();
+    auto iter = attributeInfo.find("a_position");
+    if(iter != attributeInfo.end())
+    {
+        vertexLayout->setAttribute("a_position", iter->second.location, backend::VertexFormat::FLOAT2, 0, false);
+    }
+    iter = attributeInfo.find("a_texCoord");
+    if(iter != attributeInfo.end())
+    {
+        vertexLayout->setAttribute("a_texCoord", iter->second.location, backend::VertexFormat::FLOAT2, offsetof(V2F_C4B_T2F, texCoords), false);
+    }
+    iter = attributeInfo.find("a_color");
+    if(iter != attributeInfo.end())
+    {
+        vertexLayout->setAttribute("a_color", iter->second.location, backend::VertexFormat::UBYTE4, offsetof(V2F_C4B_T2F, colors), true);
+    }
+    vertexLayout->setLayout(sizeof(V2F_C4B_T2F));
+
+    _mvpMatrixLocation = _programState->getUniformLocation("u_MVPMatrix");
+    _textureLocation = _programState->getUniformLocation("u_texture");
 }
 
 ProgressTimer::~ProgressTimer()
 {
     CC_SAFE_RELEASE(_sprite);
-    CC_SAFE_RELEASE(_programState);
-    CC_SAFE_RELEASE(_programState2);
 }
 
 void ProgressTimer::setPercentage(float percentage)
@@ -155,12 +138,7 @@ void ProgressTimer::setSprite(Sprite *sprite)
         _sprite = sprite;
         setContentSize(_sprite->getContentSize());
 
-        //    Every time we set a new sprite, we free the current vertex data
-        if (!_vertexData.empty())
-        {
-            _vertexData.clear();
-            updateProgress();
-        }
+        rebuildVertices();
     }        
 }
 
@@ -180,9 +158,18 @@ void ProgressTimer::setType(Type type)
 
     if (type != _type)
     {
-        //    release all previous information
-        _vertexData.clear();
         _type = type;
+        rebuildVertices();
+    }
+}
+
+void ProgressTimer::rebuildVertices()
+{
+    // Without vertices nothing has been shown yet, and setPercentage() will create them.
+    if (!_vertexData.empty())
+    {
+        _vertexData.clear();
+        updateProgress();
     }
 }
 
@@ -190,8 +177,7 @@ void ProgressTimer::setReverseDirection(bool reverse)
 {
     if( _reverseDirection != reverse ) {
         _reverseDirection = reverse;
-        //    release all previous information
-        _vertexData.clear();
+        rebuildVertices();
     }
 }
 
@@ -241,6 +227,17 @@ void ProgressTimer::updateColor()
         for (int i = 0; i < _vertexData.size(); ++i)
         {
             _vertexData[i].colors = sc;
+        }
+
+        const auto size = sizeof(_vertexData[0]) * _vertexData.size();
+        if (_type == Type::BAR && _reverseDirection)
+        {
+            _customCommand.updateVertexBuffer(_vertexData.data(), size / 2);
+            _customCommand2.updateVertexBuffer((char*)_vertexData.data() + size / 2, size / 2);
+        }
+        else
+        {
+            _customCommand.updateVertexBuffer(_vertexData.data(), size);
         }
     }
 }
@@ -294,7 +291,21 @@ uint8_t ProgressTimer::getOpacity() const
 
 void ProgressTimer::setMidpoint(const Vec2& midPoint)
 {
-    _midpoint = midPoint.getClampPoint(Vec2::ZERO, Vec2(1, 1));
+    const auto clamped = midPoint.getClampPoint(Vec2::ZERO, Vec2(1, 1));
+    if (_midpoint != clamped)
+    {
+        _midpoint = clamped;
+        rebuildVertices();
+    }
+}
+
+void ProgressTimer::setBarChangeRate(const Vec2& barChangeRate)
+{
+    if (_barChangeRate != barChangeRate)
+    {
+        _barChangeRate = barChangeRate;
+        rebuildVertices();
+    }
 }
 
 ///
@@ -436,7 +447,6 @@ void ProgressTimer::updateRadial()
     _vertexData[_vertexData.size() - 1].vertices = vertexFromAlphaPoint(hit);
 
     updateColor();
-    _customCommand.updateVertexBuffer(_vertexData.data(), (unsigned int)(sizeof(_vertexData[0]) * _vertexData.size()) );
 }
 
 ///
@@ -504,8 +514,6 @@ void ProgressTimer::updateBar()
         _vertexData[3].vertices = vertexFromAlphaPoint(Vec2(max.x,min.y));
 
         updateColor();
-
-        _customCommand.updateVertexBuffer(_vertexData.data(), (unsigned int)(sizeof(_vertexData[0]) * _vertexData.size()));
     } else {
         if(_vertexData.size() != 8) {
             _vertexData.resize(8);
@@ -545,10 +553,6 @@ void ProgressTimer::updateBar()
         _vertexData[5].vertices = vertexFromAlphaPoint(Vec2(max.x,min.y));
 
         updateColor();
-
-        _customCommand.updateVertexBuffer(_vertexData.data(), (unsigned int)(sizeof(_vertexData[0]) * _vertexData.size() / 2));
-        _customCommand2.updateVertexBuffer((char*)_vertexData.data() + sizeof(_vertexData[0]) * _vertexData.size() / 2,
-                                           (unsigned int)(sizeof(_vertexData[0]) * _vertexData.size() / 2));
     }
 }
 
@@ -570,10 +574,14 @@ void ProgressTimer::draw(Renderer *renderer, const Mat4 &transform, uint32_t fla
     if( _vertexData.empty() || ! _sprite)
         return;
 
+    // The vertices are only uploaded when they change.
+    if (_customCommand.getVertexBuffer()->isContentLost())
+        updateColor();
+
     const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     Mat4 finalMat = projectionMat * transform;
-    _programState->setUniform(_locMVP1, finalMat.m, sizeof(finalMat.m));
-    _programState->setTexture(_locTex1, 0, _sprite->getTexture()->getBackendTexture());
+    _programState->setUniform(_mvpMatrixLocation, finalMat.m, sizeof(finalMat.m));
+    _programState->setTexture(_textureLocation, 0, _sprite->getTexture()->getBackendTexture());
 
     if(_type == Type::BAR)
     {
@@ -588,8 +596,6 @@ void ProgressTimer::draw(Renderer *renderer, const Mat4 &transform, uint32_t fla
             renderer->addCommand(&_customCommand);
 
             _customCommand2.init(_globalZOrder, _sprite->getBlendFunc());
-            _programState2->setUniform(_locMVP2, finalMat.m, sizeof(finalMat.m));
-            _programState2->setTexture(_locTex2, 0, _sprite->getTexture()->getBackendTexture());
             renderer->addCommand(&_customCommand2);
         }
     }

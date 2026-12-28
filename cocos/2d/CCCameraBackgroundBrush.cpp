@@ -84,24 +84,10 @@ CameraBackgroundSkyBoxBrush* CameraBackgroundBrush::createSkyboxBrush(const std:
 CameraBackgroundDepthBrush::CameraBackgroundDepthBrush()
 : _depth(0.f)
 , _clearColor(false)
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    , _backToForegroundListener(nullptr)
-#endif
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED, [this](EventCustom*)
-        {
-            initBuffer();
-        }
-    );
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, -1);
-#endif
 }
 CameraBackgroundDepthBrush::~CameraBackgroundDepthBrush()
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
 }
 
 CameraBackgroundDepthBrush* CameraBackgroundDepthBrush::create(float depth)
@@ -166,6 +152,7 @@ bool CameraBackgroundDepthBrush::init()
 
     _customCommand.setBeforeCallback(CC_CALLBACK_0(CameraBackgroundDepthBrush::onBeforeDraw, this));
     _customCommand.setAfterCallback(CC_CALLBACK_0(CameraBackgroundDepthBrush::onAfterDraw, this));
+    _customCommand.setNativeCallbacks(false);
 
     initBuffer();
     return true;
@@ -288,27 +275,12 @@ CameraBackgroundSkyBoxBrush::CameraBackgroundSkyBoxBrush()
 : _texture(nullptr)
 , _actived(true)
 , _textureValid(true)
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-, _backToForegroundListener(nullptr)
-#endif
 {
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    _backToForegroundListener = EventListenerCustom::create(EVENT_RENDERER_RECREATED,
-                                                            [this](EventCustom*)
-                                                            {
-                                                                initBuffer();
-                                                            }
-                                                            );
-    Director::getInstance()->getEventDispatcher()->addEventListenerWithFixedPriority(_backToForegroundListener, -1);
-#endif
 }
 
 CameraBackgroundSkyBoxBrush::~CameraBackgroundSkyBoxBrush()
 {
     CC_SAFE_RELEASE(_texture);
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    Director::getInstance()->getEventDispatcher()->removeEventListener(_backToForegroundListener);
-#endif
 }
 
 CameraBackgroundSkyBoxBrush* CameraBackgroundSkyBoxBrush::create(
@@ -410,6 +382,7 @@ bool CameraBackgroundSkyBoxBrush::init()
 
     _customCommand.setBeforeCallback(CC_CALLBACK_0(CameraBackgroundSkyBoxBrush::onBeforeDraw, this));
     _customCommand.setAfterCallback(CC_CALLBACK_0(CameraBackgroundSkyBoxBrush::onAfterDraw, this));
+    _customCommand.setNativeCallbacks(false);
 
     CC_SAFE_RELEASE_NULL(_programState);
     auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::SKYBOX_3D);

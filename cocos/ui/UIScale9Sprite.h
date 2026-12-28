@@ -551,6 +551,7 @@ namespace ui {
         void setupSlice9(Texture2D* texture, const Rect& capInsets);
 
         bool _isPatch9;
+        bool _usesDefaultCapInsets = true; ///< The insets follow the texture until some are set.
 
         float _insetLeft;
         float _insetRight;

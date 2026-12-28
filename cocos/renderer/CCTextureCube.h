@@ -35,6 +35,8 @@
 
 NS_CC_BEGIN
 
+class EventListenerCustom;
+
 /**
  * @addtogroup _3d
  * @{
@@ -85,6 +87,8 @@ protected:
               const std::string& positive_y, const std::string& negative_y,
               const std::string& positive_z, const std::string& negative_z);
 private:
+    bool uploadFaces();
+
     std::vector<std::string> _imgPath;
     backend::TextureCubemapBackend *_texture = nullptr;
 };

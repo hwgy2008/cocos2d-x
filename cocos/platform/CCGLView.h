@@ -92,6 +92,8 @@ struct GLContextAttrs
 
 NS_CC_BEGIN
 
+namespace backend { class SurfaceHost; }
+
 class Scene;
 class Renderer;
 
@@ -126,6 +128,12 @@ public:
 
     /** Exchanges the front and back buffers, subclass must implement this method. */
     virtual void swapBuffers() = 0;
+
+    /**
+     * Lets rendering move to its own thread. A view that returns nullptr is always rendered on the main thread.
+     * Otherwise swapBuffers() is called by the returned object, on whichever thread owns the graphics context.
+     */
+    virtual backend::SurfaceHost* getSurfaceHost() { return nullptr; }
 
     /** Open or close IME keyboard , subclass must implement this method. 
      *

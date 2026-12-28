@@ -106,6 +106,7 @@ extern "C"
 #include "base/CCConfiguration.h"
 #include "base/ccUtils.h"
 #include "base/ZipUtils.h"
+#include "renderer/CCTextureUtils.h"
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
 #include "platform/android/CCFileUtils-android.h"
 #endif
@@ -452,6 +453,9 @@ namespace
 #endif //CC_USE_PNG
 }
 
+const ssize_t ETC2_HEADER_SIZE = 16;
+const ssize_t ASTC_HEADER_SIZE = 16;
+
 backend::PixelFormat getDevicePixelFormat(backend::PixelFormat format)
 {
     switch (format) {
@@ -499,8 +503,29 @@ Image::~Image()
         for (int i = 0; i < _numberOfMipmaps; ++i)
             CC_SAFE_DELETE_ARRAY(_mipmaps[i].address);
     }
-    else
+    else if (_data != _sharedData.get())
         CC_SAFE_FREE(_data);
+}
+
+bool Image::initWithSharedPixels(const std::shared_ptr<void>& pixels, int width, int height, bool preMulti)
+{
+    if (!pixels || width <= 0 || height <= 0)
+        return false;
+    _width = width;
+    _height = height;
+    _hasPremultipliedAlpha = preMulti;
+    _pixelFormat = backend::PixelFormat::RGBA8888;
+    _dataLen = static_cast<ssize_t>(width) * height * 4;
+    _sharedData = pixels;
+    _data = static_cast<unsigned char*>(pixels.get());
+    return true;
+}
+
+void Image::shareData()
+{
+    // Mipmaps unpacked in software are allocated one by one, so there is no single block to share.
+    if (_data && !_unpack && _data != _sharedData.get())
+        _sharedData.reset(_data, free);
 }
 
 bool Image::initWithImageFile(const std::string& path)
@@ -577,6 +602,12 @@ bool Image::initWithImageData(const unsigned char * data, ssize_t dataLen)
             break;
         case Format::ETC:
             ret = initWithETCData(unpackedData, unpackedLen);
+            break;
+        case Format::ETC2:
+            ret = initWithETC2Data(unpackedData, unpackedLen);
+            break;
+        case Format::ASTC:
+            ret = initWithASTCData(unpackedData, unpackedLen);
             break;
         case Format::S3TC:
             ret = initWithS3TCData(unpackedData, unpackedLen);
@@ -714,6 +745,14 @@ Image::Format Image::detectFormat(const unsigned char * data, ssize_t dataLen)
     else if (isEtc(data, dataLen))
     {
         return Format::ETC;
+    }
+    else if (dataLen > ETC2_HEADER_SIZE && memcmp(data, "PKM 20", 6) == 0)
+    {
+        return Format::ETC2;
+    }
+    else if (dataLen > ASTC_HEADER_SIZE && memcmp(data, "\x13\xAB\xA1\x5C", 4) == 0)
+    {
+        return Format::ASTC;
     }
     else if (isS3TC(data, dataLen))
     {
@@ -1421,6 +1460,81 @@ bool Image::initWithPVRv3Data(const unsigned char * data, ssize_t dataLen)
     return true;
 }
 
+static bool _compressedHaveAlphaPremultiplied = false;
+
+void Image::setCompressedImagesHavePremultipliedAlpha(bool haveAlphaPremultiplied)
+{
+    _compressedHaveAlphaPremultiplied = haveAlphaPremultiplied;
+}
+
+bool Image::initWithBlocks(backend::PixelFormat format, int width, int height, int blockSize, int bytesPerBlock, const unsigned char* blocks, ssize_t length)
+{
+    if (width <= 0 || height <= 0)
+        return false;
+    const ssize_t expected = static_cast<ssize_t>((width + blockSize - 1) / blockSize) * ((height + blockSize - 1) / blockSize) * bytesPerBlock;
+    if (length < expected)
+    {
+        CCLOG("cocos2d: a compressed image of %d x %d pixels is incomplete", width, height);
+        return false;
+    }
+    _data = static_cast<unsigned char*>(malloc(expected));
+    if (!_data)
+        return false;
+    memcpy(_data, blocks, expected);
+    _dataLen = expected;
+    _width = width;
+    _height = height;
+    _pixelFormat = format;
+    _hasPremultipliedAlpha = _compressedHaveAlphaPremultiplied;
+    return true;
+}
+
+bool Image::initWithETC2Data(const unsigned char* data, ssize_t dataLen)
+{
+    if (!Configuration::getInstance()->supportsETC2())
+    {
+        CCLOG("cocos2d: this device cannot show ETC2 images, they need OpenGL ES 3");
+        return false;
+    }
+    const auto number = [data](int offset) { return data[offset] << 8 | data[offset + 1]; };
+    const int type = number(6);
+    // Images without alpha can use the older format, which is part of the new one.
+    const bool hasAlpha = type == 3;
+    if (type != 0 && type != 1 && !hasAlpha)
+    {
+        CCLOG("cocos2d: unsupported ETC2 format %d", type);
+        return false;
+    }
+    return initWithBlocks(hasAlpha ? backend::PixelFormat::ETC2_RGBA : backend::PixelFormat::ETC2_RGB, number(12), number(14), 4, hasAlpha ? 16 : 8, data + ETC2_HEADER_SIZE, dataLen - ETC2_HEADER_SIZE);
+}
+
+bool Image::initWithASTCData(const unsigned char* data, ssize_t dataLen)
+{
+    if (!Configuration::getInstance()->supportsASTC())
+    {
+        CCLOG("cocos2d: this device cannot show ASTC images");
+        return false;
+    }
+    const auto number = [data](int offset) { return data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16; };
+    auto format = backend::PixelFormat::NONE;
+    if (data[4] == data[5] && data[6] == 1)
+    {
+        switch (data[4])
+        {
+            case 4: format = backend::PixelFormat::ASTC4x4; break;
+            case 5: format = backend::PixelFormat::ASTC5x5; break;
+            case 6: format = backend::PixelFormat::ASTC6x6; break;
+            case 8: format = backend::PixelFormat::ASTC8x8; break;
+        }
+    }
+    if (format == backend::PixelFormat::NONE)
+    {
+        CCLOG("cocos2d: unsupported ASTC block size %d x %d x %d", data[4], data[5], data[6]);
+        return false;
+    }
+    return initWithBlocks(format, number(7), number(10), data[4], 16, data + ASTC_HEADER_SIZE, dataLen - ASTC_HEADER_SIZE);
+}
+
 bool Image::initWithETCData(const unsigned char * data, ssize_t dataLen)
 {
     const etc1_byte* header = static_cast<const etc1_byte*>(data);
@@ -1441,16 +1555,11 @@ bool Image::initWithETCData(const unsigned char * data, ssize_t dataLen)
 
     if (Configuration::getInstance()->supportsETC())
     {
-        //old opengl version has no define for GL_ETC1_RGB8_OES, add macro to make compiler happy. 
-#if defined(GL_ETC1_RGB8_OES) || defined(CC_USE_METAL)
         _pixelFormat = backend::PixelFormat::ETC;
         _dataLen = dataLen - ETC_PKM_HEADER_SIZE;
         _data = static_cast<unsigned char*>(malloc(_dataLen * sizeof(unsigned char)));
         memcpy(_data, static_cast<const unsigned char*>(data) + ETC_PKM_HEADER_SIZE, _dataLen);
         return true;
-#else
-        CC_UNUSED_PARAM(dataLen);
-#endif
     }
     else
     {
@@ -2147,6 +2256,29 @@ bool Image::saveImageToJPG(const std::string& filePath)
     CCLOG("jpeg is not enabled, please enable it in ccConfig.h");
     return false;
 #endif // CC_USE_JPEG
+}
+
+bool Image::convertToFormat(backend::PixelFormat format)
+{
+    if (format == _pixelFormat)
+        return true;
+    if (!_data || _unpack || _sharedData || _numberOfMipmaps > 1 || isCompressed())
+        return false;
+
+    unsigned char* converted = nullptr;
+    size_t length = 0;
+    if (backend::PixelFormatUtils::convertDataToFormat(_data, _dataLen, _pixelFormat, format, &converted, &length) != format)
+    {
+        if (converted != _data)
+            free(converted);
+        return false;
+    }
+    if (converted != _data)
+        free(_data);
+    _data = converted;
+    _dataLen = length;
+    _pixelFormat = format;
+    return true;
 }
 
 void Image::premultiplyAlpha()

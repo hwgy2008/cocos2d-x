@@ -543,9 +543,6 @@ private:
     backend::UniformLocation _lightDirLocation;
 
     backend::UniformLocation _mvpMatrixLocation;
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _backToForegroundListener;
-#endif
 };
 
 // end of actions group

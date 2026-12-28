@@ -48,6 +48,7 @@
 #include "2d/CCFontFNT.h"
 #include "renderer/ccShaders.h"
 #include "renderer/backend/ProgramState.h"
+#include "renderer/backend/Buffer.h"
 
 NS_CC_BEGIN
 
@@ -56,20 +57,8 @@ namespace {
     void updateBlend(backend::BlendDescriptor &blendDescriptor, BlendFunc blendFunc)
     {
         blendDescriptor.blendEnabled = true;
-        if (blendFunc == BlendFunc::ALPHA_NON_PREMULTIPLIED)
-        {
-            blendDescriptor.sourceRGBBlendFactor = backend::BlendFactor::SRC_ALPHA;
-            blendDescriptor.destinationRGBBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-            blendDescriptor.sourceAlphaBlendFactor = backend::BlendFactor::SRC_ALPHA;
-            blendDescriptor.destinationAlphaBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        }
-        else
-        {
-            blendDescriptor.sourceRGBBlendFactor = backend::BlendFactor::ONE;
-            blendDescriptor.destinationRGBBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-            blendDescriptor.sourceAlphaBlendFactor = backend::BlendFactor::ONE;
-            blendDescriptor.destinationAlphaBlendFactor = backend::BlendFactor::ONE_MINUS_SRC_ALPHA;
-        }
+        blendDescriptor.sourceRGBBlendFactor = blendDescriptor.sourceAlphaBlendFactor = blendFunc.src;
+        blendDescriptor.destinationRGBBlendFactor = blendDescriptor.destinationAlphaBlendFactor = blendFunc.dst;
     }
 }
 
@@ -475,42 +464,57 @@ Label::Label(TextHAlignment hAlignment /* = TextHAlignment::LEFT */,
     _debugDrawNode = DrawNode::create();
     addChild(_debugDrawNode);
 #endif
+}
 
-    _purgeTextureListener = EventListenerCustom::create(FontAtlas::CMD_PURGE_FONTATLAS, [this](EventCustom* event){
-        if (_fontAtlas && _currentLabelType == LabelType::TTF && event->getUserData() == _fontAtlas)
-        {
-            for (auto&& it : _letters)
-            {
-                it.second->setTexture(nullptr);
-            }
-            _batchNodes.clear();
-            _batchCommands.clear();
+void Label::forgetPurgedAtlas(FontAtlas* atlas)
+{
+    if (_fontAtlas != atlas || _currentLabelType != LabelType::TTF)
+        return;
+    for (auto&& it : _letters)
+    {
+        it.second->setTexture(nullptr);
+    }
+    _batchNodes.clear();
+    _batchCommands.clear();
+    releaseFontAtlas();
+    _purgedAtlas = atlas;
+}
 
-            if (_fontAtlas)
-            {
-                FontAtlasCache::releaseFontAtlas(_fontAtlas);
-            }
-        }
-    });
-    _eventDispatcher->addEventListenerWithFixedPriority(_purgeTextureListener, 1);
-    
-    _resetTextureListener = EventListenerCustom::create(FontAtlas::CMD_RESET_FONTATLAS, [this](EventCustom* event){
-        if (_fontAtlas && _currentLabelType == LabelType::TTF && event->getUserData() == _fontAtlas)
-        {
-            _fontAtlas = nullptr;
-            auto lineHeight = _lineHeight;
-            this->setTTFConfig(_fontConfig);
-            if (_currentLabelType != LabelType::STRING_TEXTURE)
-            {
-                setLineHeight(lineHeight);
-            }
-            for (auto&& it : _letters)
-            {
-                getLetter(it.first);
-            }
-        }
-    });
-    _eventDispatcher->addEventListenerWithFixedPriority(_resetTextureListener, 2);
+void Label::replacePurgedAtlas(FontAtlas* atlas)
+{
+    if (_purgedAtlas != atlas)
+        return;
+    _purgedAtlas = nullptr;
+    if (_fontAtlas || _currentLabelType != LabelType::TTF)
+        return;
+    auto lineHeight = _lineHeight;
+    const auto effect = _currLabelEffect;
+    this->setTTFConfig(_fontConfig);
+    if (_currentLabelType != LabelType::STRING_TEXTURE)
+    {
+        setLineHeight(lineHeight);
+    }
+    if (_currentLabelType == LabelType::TTF && effect == LabelEffect::GLOW)
+    {
+        // The font config does not know about the glow, so setTTFConfig() turned it off.
+        _currLabelEffect = effect;
+        updateShaderProgram();
+    }
+    for (auto&& it : _letters)
+    {
+        getLetter(it.first);
+    }
+}
+
+void Label::releaseFontAtlas()
+{
+    if (!_fontAtlas)
+        return;
+    (_previousInAtlas ? _previousInAtlas->_nextInAtlas : _fontAtlas->_firstLabel) = _nextInAtlas;
+    (_nextInAtlas ? _nextInAtlas->_previousInAtlas : _fontAtlas->_lastLabel) = _previousInAtlas;
+    _previousInAtlas = _nextInAtlas = nullptr;
+    FontAtlasCache::releaseFontAtlas(_fontAtlas);
+    _fontAtlas = nullptr;
 }
 
 Label::~Label()
@@ -522,11 +526,9 @@ Label::~Label()
         Node::removeAllChildrenWithCleanup(true);
         CC_SAFE_RELEASE_NULL(_reusedLetter);
         _batchNodes.clear();
-        FontAtlasCache::releaseFontAtlas(_fontAtlas);
+        releaseFontAtlas();
     }
     _batchCommands.clear();
-    _eventDispatcher->removeEventListener(_purgeTextureListener);
-    _eventDispatcher->removeEventListener(_resetTextureListener);
 
     CC_SAFE_RELEASE_NULL(_textSprite);
     CC_SAFE_RELEASE_NULL(_shadowNode);
@@ -544,8 +546,7 @@ void Label::reset()
     _lettersInfo.clear();
     if (_fontAtlas)
     {
-        FontAtlasCache::releaseFontAtlas(_fontAtlas);
-        _fontAtlas = nullptr;
+        releaseFontAtlas();
     }
 
     _currentLabelType = LabelType::STRING_TEXTURE;
@@ -669,6 +670,20 @@ void Label::setProgramState(backend::ProgramState *programState)
         _programState = programState;
         CC_SAFE_RETAIN(programState);
     }
+    switch (programState->getProgram()->getProgramType())
+    {
+        case backend::ProgramType::POSITION_TEXTURE_COLOR:
+        case backend::ProgramType::ETC1:
+        case backend::ProgramType::LABEL_NORMAL:
+        case backend::ProgramType::LABEL_DISTANCE_NORMAL:
+        case backend::ProgramType::LABLE_OUTLINE:
+        case backend::ProgramType::LABLE_DISTANCEFIELD_GLOW:
+            _hasCustomProgram = false;
+            break;
+        default:
+            _hasCustomProgram = true;
+            break;
+    }
     updateUniformLocations();
     for (auto &batch : _batchCommands)
     {
@@ -677,7 +692,29 @@ void Label::setProgramState(backend::ProgramState *programState)
 
     auto &quadPipeline = _quadCommand.getPipelineDescriptor();
     setVertexLayout(quadPipeline);
-    quadPipeline.programState = _programState;
+    _quadCommand.setProgramState(_programState);
+    updateTextSpriteProgram();
+}
+
+backend::ProgramState* Label::getProgramState() const
+{
+    // Text of the system font does without it as long as nobody asks.
+    if (!_programState)
+        const_cast<Label*>(this)->updateShaderProgram();
+    return _programState;
+}
+
+void Label::updateTextSpriteProgram()
+{
+    // Text of the system font is drawn by sprites. Each needs a state of its own.
+    for (auto sprite : {_textSprite, _shadowNode})
+    {
+        if (!sprite)
+            continue;
+        auto programState = _hasCustomProgram ? _programState->clone() : new backend::ProgramState(backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR));
+        sprite->setProgramState(programState);
+        CC_SAFE_RELEASE(programState);
+    }
 }
 
 void Label::updateShaderProgram()
@@ -732,6 +769,7 @@ void Label::updateShaderProgram()
     CC_SAFE_RELEASE(_programState);
     auto* program = backend::Program::getBuiltinProgram(programType);
     _programState = new backend::ProgramState(program);
+    _hasCustomProgram = false;
 
     updateUniformLocations();
 
@@ -790,9 +828,15 @@ void Label::setFontAtlas(FontAtlas* atlas,bool distanceFieldEnabled /* = false *
     if (_fontAtlas)
     {
         _batchNodes.clear();
-        FontAtlasCache::releaseFontAtlas(_fontAtlas);
+        releaseFontAtlas();
     }
     _fontAtlas = atlas;
+    if (_fontAtlas)
+    {
+        _previousInAtlas = _fontAtlas->_lastLabel;
+        (_previousInAtlas ? _previousInAtlas->_nextInAtlas : _fontAtlas->_firstLabel) = this;
+        _fontAtlas->_lastLabel = this;
+    }
     
     if (_reusedLetter == nullptr)
     {
@@ -935,7 +979,7 @@ void Label::setString(const std::string& text)
         std::u32string utf32String;
         if (StringUtils::UTF8ToUTF32(_utf8Text, utf32String))
         {
-            _utf32Text  = utf32String;
+            _utf32Text = std::move(utf32String);
         }
     }
 }
@@ -1084,7 +1128,8 @@ bool Label::alignText()
                 if (batchNode)
                 {
                     _isOpacityModifyRGB = batchNode->getTexture()->hasPremultipliedAlpha();
-                    _blendFunc = batchNode->getBlendFunc();
+                    if (!_blendFuncDirty) // keep what setBlendFunc() was given
+                        _blendFunc = batchNode->getBlendFunc();
                     batchNode->setAnchorPoint(Vec2::ANCHOR_TOP_LEFT);
                     batchNode->setPosition(Vec2::ZERO);
                     _batchNodes.pushBack(batchNode);
@@ -1176,6 +1221,13 @@ bool Label::updateQuads()
         batchNode->getTextureAtlas()->removeAllQuads();
     }
     
+    // Every letter is a sprite at the end, so the vertices are those a sprite would have. This does without going through
+    // all that a sprite can do.
+    updateLetterSpriteScale(_reusedLetter);
+    const float scale = _reusedLetter->getScale();
+    SpriteBatchNode* batchNode = nullptr;
+    V3F_C4B_T2F_Quad quad = _reusedLetter->getQuad(); // updateColor() sets the color
+
     for (int ctr = 0; ctr < _lengthOfString; ++ctr)
     {
         if (_lettersInfo[ctr].valid)
@@ -1224,15 +1276,30 @@ bool Label::updateQuads()
 
             if (_reusedRect.size.height > 0.f && _reusedRect.size.width > 0.f)
             {
-                _reusedLetter->setTextureRect(_reusedRect, letterDef.rotated, _reusedRect.size);
-                float letterPositionX = _lettersInfo[ctr].positionX + _linesOffsetX[_lettersInfo[ctr].lineIndex];
-                _reusedLetter->setPosition(letterPositionX, py);
-                auto index = static_cast<int>(_batchNodes.at(letterDef.textureID)->getTextureAtlas()->getTotalQuads());
-                _lettersInfo[ctr].atlasIndex = index;
+                if (batchNode != _batchNodes.at(letterDef.textureID))
+                {
+                    batchNode = _batchNodes.at(letterDef.textureID);
+                    _reusedLetter->setBatchNode(batchNode);
+                }
+                const auto textureAtlas = batchNode->getTextureAtlas();
+                const auto index = textureAtlas->getTotalQuads();
+                _lettersInfo[ctr].atlasIndex = static_cast<int>(index);
 
-                this->updateLetterSpriteScale(_reusedLetter);
+                // The anchor point is the top left corner.
+                const float left = _lettersInfo[ctr].positionX + _linesOffsetX[_lettersInfo[ctr].lineIndex];
+                const float bottom = py + scale * -_reusedRect.size.height;
+                const float right = _reusedRect.size.width * scale + left;
+                const float top = _reusedRect.size.height * scale + bottom;
+                quad.bl.vertices.set(left, bottom, 0);
+                quad.br.vertices.set(right, bottom, 0);
+                quad.tl.vertices.set(left, top, 0);
+                quad.tr.vertices.set(right, top, 0);
+                _reusedLetter->_rectRotated = letterDef.rotated;
+                _reusedLetter->setTextureCoords(_reusedRect, &quad);
 
-                _batchNodes.at(letterDef.textureID)->insertQuadFromSprite(_reusedLetter, index);
+                while (index >= textureAtlas->getCapacity())
+                    batchNode->increaseAtlasCapacity();
+                textureAtlas->insertQuad(&quad, index);
             }
         }     
     }
@@ -1554,6 +1621,8 @@ void Label::createSpriteForSystemFont(const FontDefinition& fontDef)
     }
 
     _textSprite->retain();
+    if (_hasCustomProgram)
+        updateTextSpriteProgram();
     _textSprite->updateDisplayedColor(_displayedColor);
     _textSprite->updateDisplayedOpacity(_displayedOpacity);
 }
@@ -1594,6 +1663,8 @@ void Label::createShadowSpriteForSystemFont(const FontDefinition& fontDef)
         _shadowNode->setPosition(_shadowOffset.width, _shadowOffset.height);
 
         _shadowNode->retain();
+        if (_hasCustomProgram)
+            updateTextSpriteProgram();
         _shadowNode->updateDisplayedColor(_displayedColor);
         _shadowNode->updateDisplayedOpacity(_displayedOpacity);
     }
@@ -1622,8 +1693,7 @@ void Label::updateContent()
             _batchNodes.clear();
             _batchCommands.clear();
             CC_SAFE_RELEASE_NULL(_reusedLetter);
-            FontAtlasCache::releaseFontAtlas(_fontAtlas);
-            _fontAtlas = nullptr;
+            releaseFontAtlas();
         }
 
         _systemFontDirty = false;
@@ -1635,12 +1705,6 @@ void Label::updateContent()
 
     if (_fontAtlas)
     {
-        std::u32string utf32String;
-        if (StringUtils::UTF8ToUTF32(_utf8Text, utf32String))
-        {
-            _utf32Text = utf32String;
-        }
-
         computeHorizontalKernings(_utf32Text);
         updateFinished = alignText();
     }
@@ -1721,26 +1785,61 @@ float Label::getBMFontSize()const
     return _bmFontSize;
 }
 
-void Label::updateBuffer(TextureAtlas* textureAtlas, CustomCommand& customCommand)
+bool Label::isDrawn(const BatchCommand& batch, const CustomCommand* command) const
 {
-    if (textureAtlas->getTotalQuads() > customCommand.getVertexCapacity())
+    if (command == &batch.shadowCommand)
+        return _shadowEnabled;
+    if (command == &batch.outLineCommand)
+        return _currentLabelType == LabelType::TTF && _currLabelEffect == LabelEffect::OUTLINE;
+    return true;
+}
+
+void Label::updateBuffer(TextureAtlas* textureAtlas, BatchCommand& batch)
+{
+    auto& textCommand = batch.textCommand;
+    const auto quads = (unsigned int)textureAtlas->getTotalQuads();
+    bool needsUpload = textureAtlas->isDirty();
+    if (quads > textCommand.getVertexCapacity())
     {
-        customCommand.createVertexBuffer((unsigned int)sizeof(V3F_C4B_T2F_Quad), (unsigned int)textureAtlas->getTotalQuads(), CustomCommand::BufferUsage::DYNAMIC);
-        customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, (unsigned int)textureAtlas->getTotalQuads() * 6, CustomCommand::BufferUsage::DYNAMIC);
+        textCommand.createVertexBuffer((unsigned int)sizeof(V3F_C4B_T2F_Quad), quads, CustomCommand::BufferUsage::DYNAMIC);
+        textCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, quads * 6, CustomCommand::BufferUsage::DYNAMIC);
+        needsUpload = true;
     }
-    customCommand.updateVertexBuffer(textureAtlas->getQuads(), (unsigned int)(textureAtlas->getTotalQuads() * sizeof(V3F_C4B_T2F_Quad)));
-    customCommand.updateIndexBuffer(textureAtlas->getIndices(), (unsigned int)(textureAtlas->getTotalQuads() * 6 * sizeof(unsigned short)));
-    customCommand.setIndexDrawInfo(0, (unsigned int)(textureAtlas->getTotalQuads() * 6));
+    if (needsUpload || textCommand.getVertexBuffer()->isContentLost())
+    {
+        textCommand.updateVertexBuffer((void*)textureAtlas->readQuads(), (unsigned int)(quads * sizeof(V3F_C4B_T2F_Quad)));
+        textCommand.updateIndexBuffer(textureAtlas->getIndices(), (unsigned int)(quads * 6 * sizeof(unsigned short)));
+        textureAtlas->setDirty(false);
+    }
+
+    // The effects draw the same quads as the text, only with different uniforms. The exception is the shadow of
+    // bitmap fonts: its color is part of the vertices, so it needs vertices of its own.
+    for (auto command : batch.getCommandArray())
+    {
+        if (!isDrawn(batch, command))
+            continue;
+        if (command == &batch.shadowCommand && _currentLabelType != LabelType::TTF)
+        {
+            if (quads > command->getVertexCapacity())
+                command->createVertexBuffer((unsigned int)sizeof(V3F_C4B_T2F_Quad), quads, CustomCommand::BufferUsage::DYNAMIC);
+        }
+        else if (command != &textCommand)
+        {
+            command->setVertexBuffer(textCommand.getVertexBuffer());
+        }
+        if (command != &textCommand)
+            command->setIndexBuffer(textCommand.getIndexBuffer(), CustomCommand::IndexFormat::U_SHORT);
+        command->setIndexDrawInfo(0, quads * 6);
+    }
 }
 
 void Label::updateEffectUniforms(BatchCommand &batch, TextureAtlas* textureAtlas, Renderer *renderer, const Mat4 &transform)
 {
-    updateBuffer(textureAtlas, batch.textCommand);
+    updateBuffer(textureAtlas, batch);
 
     auto & matrixProjection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
 
     if (_shadowEnabled) {
-        updateBuffer(textureAtlas, batch.shadowCommand);
         auto shadowMatrix = matrixProjection * _shadowTransform;
         batch.shadowCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, shadowMatrix.m, sizeof(shadowMatrix.m));
     }
@@ -1768,7 +1867,6 @@ void Label::updateEffectUniforms(BatchCommand &batch, TextureAtlas* textureAtlas
                 //draw outline
                 {
                     effectType = 1;
-                    updateBuffer(textureAtlas, batch.outLineCommand);
                     auto *programStateOutline = batch.outLineCommand.getPipelineDescriptor().programState;
                     programStateOutline->setUniform(_effectColorLocation, &effectColor, sizeof(Vec4));
                     programStateOutline->setUniform(_effectTypeLocation, &effectType, sizeof(effectType));
@@ -1825,7 +1923,7 @@ void Label::updateEffectUniforms(BatchCommand &batch, TextureAtlas* textureAtlas
             uint8_t oldOPacity = _displayedOpacity;
             _displayedOpacity = _shadowColor4F.a * (oldOPacity / 255.0f) * 255;
             setColor(Color3B(_shadowColor4F));
-            batch.shadowCommand.updateVertexBuffer(textureAtlas->getQuads(), (unsigned int)(textureAtlas->getTotalQuads() * sizeof(V3F_C4B_T2F_Quad)) );
+            batch.shadowCommand.updateVertexBuffer((void*)textureAtlas->readQuads(), (unsigned int)(textureAtlas->getTotalQuads() * sizeof(V3F_C4B_T2F_Quad)) );
             batch.shadowCommand.init(_globalZOrder);
             renderer->addCommand(&batch.shadowCommand);
             
@@ -1844,23 +1942,14 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
     {
         return;
     }
-    // Don't do calculate the culling if the transform was not updated
-    bool transformUpdated = flags & FLAGS_TRANSFORM_DIRTY;
 #if CC_USE_CULLING
-    auto visitingCamera = Camera::getVisitingCamera();
-    auto defaultCamera = Camera::getDefaultCamera();
-    if (visitingCamera == defaultCamera) {
-        _insideBounds = (transformUpdated || visitingCamera->isViewProjectionUpdated()) ? renderer->checkVisibility(transform, _contentSize) : _insideBounds;
-    }
-    else
-    {
-        _insideBounds = renderer->checkVisibility(transform, _contentSize);
-    }
+    // Don't calculate the culling if neither the transform nor the camera was updated
+    _insideBounds = renderer->updateVisibility(_insideBounds, _cullingId, transform, _contentSize, (flags & FLAGS_TRANSFORM_DIRTY) != 0);
 
     if (_insideBounds)
 #endif
     {
-        cocos2d::Mat4 matrixProjection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+        const auto& matrixProjection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
         if (!_shadowEnabled && (_currentLabelType == LabelType::BMFONT || _currentLabelType == LabelType::CHARMAP))
         {
             updateBlendState();
@@ -1887,32 +1976,39 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
         }
         else
         {
-            cocos2d::Mat4 matrixMVP = matrixProjection * transform;
-
             for (auto &&it : _letters)
             {
                 it.second->updateTransform();
             }
-            int i = 0;
+            if (drawBatchedText(renderer, transform))
+                return;
 
+            cocos2d::Mat4 matrixMVP = matrixProjection * transform;
             if (_batchCommands.size() != _batchNodes.size())
             {
                 _batchCommands.resize(_batchNodes.size());
-                updateShaderProgram();
+                if (_hasCustomProgram)
+                    setProgramState(_programState);
+                else
+                    updateShaderProgram();
             }
 
             updateBlendState();
 
+            auto nextBatch = _batchCommands.begin();
             for (auto&& batchNode : _batchNodes)
             {
+                auto &batch = *nextBatch++;
                 auto textureAtlas = batchNode->getTextureAtlas();
+                // The text may use no letter of this page, but some of the next one.
                 if (!textureAtlas->getTotalQuads())
-                    return;
+                    continue;
 
-                auto &batch = _batchCommands[i++];
                 auto &&commands = batch.getCommandArray();
                 for (auto command : commands)
                 {
+                    if (!isDrawn(batch, command))
+                        continue;
                     auto *programState = command->getPipelineDescriptor().programState;
                     Vec4 textColor(_textColorF.r, _textColorF.g, _textColorF.b, _textColorF.a);
                     programState->setUniform(_textColorLocation, &textColor, sizeof(Vec4));
@@ -1924,19 +2020,129 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
                     }
                 }
                 batch.textCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, matrixMVP.m, sizeof(matrixMVP.m));
-                batch.outLineCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, matrixMVP.m, sizeof(matrixMVP.m));
+                if (isDrawn(batch, &batch.outLineCommand))
+                    batch.outLineCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, matrixMVP.m, sizeof(matrixMVP.m));
                 updateEffectUniforms(batch, textureAtlas, renderer, transform);
             }
         }
     }
 }
 
+namespace {
+
+// The letters are transformed in every frame. More than these stay on the GPU for less.
+const int MAX_BATCHED_LETTERS = 256;
+
+/** The indices of the triangles of quads, in the same order as those of TextureAtlas. */
+unsigned short* getQuadIndices()
+{
+    static std::vector<unsigned short> indices;
+    if (indices.empty())
+    {
+        for (int i = 0; i < MAX_BATCHED_LETTERS; ++i)
+            for (int corner : {0, 1, 2, 3, 2, 1})
+                indices.push_back(static_cast<unsigned short>(i * 4 + corner));
+    }
+    return indices.data();
+}
+
+Color4B toBytes(const Color4F& color)
+{
+    return Color4B(static_cast<uint8_t>(roundf(color.r * 255)), static_cast<uint8_t>(roundf(color.g * 255)), static_cast<uint8_t>(roundf(color.b * 255)), static_cast<uint8_t>(roundf(color.a * 255)));
+}
+
+} // namespace
+
+bool Label::BatchedText::canTint(const Color4B& tint) const
+{
+    // The product has to be a whole number, or it would be another color than the shader of the label gets.
+    const auto isExact = [&tint](const Color4B& color) {
+        return color.r * tint.r % 255 == 0 && color.g * tint.g % 255 == 0 && color.b * tint.b % 255 == 0 && color.a * tint.a % 255 == 0;
+    };
+    if (tint == Color4B(255, 255, 255, 255))
+        return true;
+    if (hasOneColor)
+        return quads.empty() || isExact(quads[0].tl.colors);
+    return std::all_of(quads.begin(), quads.end(), [&](const V3F_C4B_T2F_Quad& quad) { return isExact(quad.tl.colors) && isExact(quad.bl.colors) && isExact(quad.tr.colors) && isExact(quad.br.colors); });
+}
+
+void Label::BatchedText::update(TextureAtlas* textureAtlas)
+{
+    const auto current = textureAtlas->getRevision();
+    if (revision == current)
+        return;
+    // A copy, because the text can change after it was visited and before it is rendered.
+    revision = current;
+    quads.assign(textureAtlas->readQuads(), textureAtlas->readQuads() + textureAtlas->getTotalQuads());
+    const auto first = quads.empty() ? Color4B() : quads[0].tl.colors;
+    hasOneColor = std::all_of(quads.begin(), quads.end(), [&](const V3F_C4B_T2F_Quad& quad) { return quad.tl.colors == first && quad.bl.colors == first && quad.tr.colors == first && quad.br.colors == first; });
+}
+
+bool Label::drawBatchedText(Renderer* renderer, const Mat4& transform)
+{
+    if (_currentLabelType != LabelType::TTF || _useDistanceField || _hasCustomProgram || (_currLabelEffect != LabelEffect::NORMAL && _currLabelEffect != LabelEffect::OUTLINE)
+        || !renderer->canBatchText())
+        return false;
+
+    ssize_t letterCount = 0;
+    for (auto&& batchNode : _batchNodes)
+        letterCount += batchNode->getTextureAtlas()->getTotalQuads();
+    if (letterCount > MAX_BATCHED_LETTERS)
+        return false;
+
+    updateBlendState(); // can change the colors of the letters
+    if (_batchedTexts.size() != _batchNodes.size())
+        _batchedTexts.resize(_batchNodes.size());
+    const bool hasOutline = _currLabelEffect == LabelEffect::OUTLINE;
+    const auto shadowColor = toBytes(_shadowColor4F), outlineColor = toBytes(_effectColorF);
+    auto nextPage = _batchedTexts.begin();
+    for (auto&& batchNode : _batchNodes)
+    {
+        auto& page = *nextPage++;
+        page.update(batchNode->getTextureAtlas());
+        if (!page.canTint(_textColor) || (_shadowEnabled && !page.canTint(shadowColor)) || (hasOutline && !page.canTint(outlineColor)))
+            return false;
+    }
+
+    nextPage = _batchedTexts.begin();
+    for (auto&& batchNode : _batchNodes)
+    {
+        auto& page = *nextPage++;
+        // The text may use no letter of this page, but some of the next one.
+        if (page.quads.empty())
+            continue;
+
+        TrianglesCommand::Triangles triangles;
+        triangles.verts = &page.quads[0].tl;
+        triangles.vertCount = static_cast<unsigned int>(page.quads.size() * 4);
+        triangles.indices = getQuadIndices();
+        triangles.indexCount = static_cast<unsigned int>(page.quads.size() * 6);
+        const auto texture = batchNode->getTextureAtlas()->getTexture();
+        const auto draw = [&](TrianglesCommand& command, TrianglesCommand::TextureContent content, const Color4B& color, const Mat4& matrix) {
+            command.setProgramState(texture->getSpriteProgramState());
+            command.setTextureContent(content, color);
+            command.setContentRevision(page.revision);
+            command.init(_globalZOrder, texture, _blendFunc, triangles, matrix, 0);
+            renderer->addCommand(&command);
+        };
+        if (_shadowEnabled)
+            draw(page.shadow, hasOutline ? TrianglesCommand::TextureContent::SHADOW : TrianglesCommand::TextureContent::TEXT, shadowColor, _shadowTransform);
+        if (hasOutline)
+            draw(page.outline, TrianglesCommand::TextureContent::OUTLINE, outlineColor, transform);
+        draw(page.text, TrianglesCommand::TextureContent::TEXT, _textColor, transform);
+    }
+    return true;
+}
+
 void Label::updateBlendState()
 {
-    setOpacityModifyRGB(_blendFunc != BlendFunc::ALPHA_NON_PREMULTIPLIED);
+    // With any other source factor the blending itself applies the opacity to the color.
+    setOpacityModifyRGB(_blendFunc.src == backend::BlendFactor::ONE);
     for(auto &batch: _batchCommands)
     {
         for(auto *command : batch.getCommandArray()) {
+            if (!isDrawn(batch, command))
+                continue;
             auto & blendDescriptor = command->getPipelineDescriptor().blendDescriptor;
             updateBlend(blendDescriptor, _blendFunc);
         }
@@ -1982,8 +2188,7 @@ void Label::visit(Renderer *renderer, const Mat4 &parentTransform, uint32_t pare
     // IMPORTANT:
     // To ease the migration to v3.0, we still support the Mat4 stack,
     // but it is deprecated and your code should not rely on it
-    _director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
-    _director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
+    _director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
     
     if (!_children.empty())
     {
@@ -2317,7 +2522,7 @@ void Label::updateColor()
     for (auto&& batchNode:_batchNodes)
     {
         textureAtlas = batchNode->getTextureAtlas();
-        quads = textureAtlas->getQuads();
+        quads = textureAtlas->changeQuads();
         auto count = textureAtlas->getTotalQuads();
 
         for (int index = 0; index < count; ++index)
@@ -2326,7 +2531,6 @@ void Label::updateColor()
             quads[index].br.colors = color4;
             quads[index].tl.colors = color4;
             quads[index].tr.colors = color4;
-            textureAtlas->updateQuad(&quads[index], index);
         }
     }
 }

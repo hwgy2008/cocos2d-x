@@ -42,6 +42,7 @@ ClippingNode::ClippingNode()
 
 ClippingNode::~ClippingNode()
 {
+    restoreAllProgramStates();
     if (_stencil)
     {
         _stencil->stopAllActions();
@@ -163,6 +164,7 @@ void ClippingNode::onExit()
     {
         _stencil->onExit();
     }
+    restoreAllProgramStates();
     
     Node::onExit();
 }
@@ -171,7 +173,10 @@ void ClippingNode::onExit()
 void ClippingNode::visit(Renderer *renderer, const Mat4 &parentTransform, uint32_t parentFlags)
 {
     if (!_visible || !hasContent())
+    {
+        restoreAllProgramStates();
         return;
+    }
     
     uint32_t flags = processParentFlags(parentTransform, parentFlags);
 
@@ -183,42 +188,43 @@ void ClippingNode::visit(Renderer *renderer, const Mat4 &parentTransform, uint32
     director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW);
     director->loadMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW, _modelViewTransform);
 
-    //Add group command
-        
+    // The stencil and the content are groups of their own, one after the other: 3D content would be rendered before the
+    // stencil if both were in the same group.
     _groupCommandStencil.init(_globalZOrder);
     renderer->addCommand(&_groupCommandStencil);
 
     renderer->pushGroup(_groupCommandStencil.getRenderQueueID());
 
-    // _beforeVisitCmd.init(_globalZOrder);
-    // _beforeVisitCmd.func = CC_CALLBACK_0(StencilStateManager::onBeforeVisit, _stencilStateManager);
-    // renderer->addCommand(&_beforeVisitCmd);
-    _stencilStateManager->onBeforeVisit(_globalZOrder);
+    _stencilStateManager->onBeforeVisit(Renderer::FIRST_IN_GROUP);
     
-    auto alphaThreshold = this->getAlphaThreshold();
-    if (alphaThreshold < 1)
+    if (this->getAlphaThreshold() < 1)
     {
-        auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR_ALPHA_TEST);
-        auto programState = new (std::nothrow) backend::ProgramState(program);
-        auto alphaLocation = programState->getUniformLocation("u_alpha_value");
-        programState->setUniform(alphaLocation, &alphaThreshold, sizeof(alphaThreshold));
-        setProgramStateRecursively(_stencil, programState);
-
-        CC_SAFE_RELEASE_NULL(programState);
+        for (auto& item : _replacedProgramStates)
+            item.second.isInStencil = false;
+        useAlphaTest(_stencil);
+        for (auto it = _replacedProgramStates.begin(); it != _replacedProgramStates.end();)
+        {
+            if (it->second.isInStencil)
+            {
+                ++it;
+                continue;
+            }
+            // The node was removed from the stencil and may be shown elsewhere.
+            if (it->second.node->getProgramState() == it->second.alphaTest)
+                it->second.node->setProgramState(it->second.original);
+            it = _replacedProgramStates.erase(it);
+        }
     }
     _stencil->visit(renderer, _modelViewTransform, flags);
 
-    _afterDrawStencilCmd.init(_globalZOrder);
-    _afterDrawStencilCmd.func = CC_CALLBACK_0(StencilStateManager::onAfterDrawStencil, _stencilStateManager);
-    renderer->addCommand(&_afterDrawStencilCmd);
+    renderer->popGroup();
 
     int i = 0;
     bool visibleByCamera = isVisitableByVisitingCamera();
     
 
-    // `_groupCommandChildren` is used as a barrier
-    // to ensure commands above be executed before children nodes
     _groupCommandChildren.init(_globalZOrder);
+    _groupCommandChildren.setCallbacks([this] { _stencilStateManager->onAfterDrawStencil(); }, [this] { _stencilStateManager->onAfterVisit(); });
     renderer->addCommand(&_groupCommandChildren);
 
     renderer->pushGroup(_groupCommandChildren.getRenderQueueID());
@@ -248,12 +254,6 @@ void ClippingNode::visit(Renderer *renderer, const Mat4 &parentTransform, uint32
         this->draw(renderer, _modelViewTransform, flags);
     }
 
-
-    renderer->popGroup();
-
-    _afterVisitCmd.init(_globalZOrder);
-    _afterVisitCmd.func = CC_CALLBACK_0(StencilStateManager::onAfterVisit, _stencilStateManager);
-    renderer->addCommand(&_afterVisitCmd);
 
     renderer->popGroup();
     
@@ -296,6 +296,7 @@ void ClippingNode::setStencil(Node *stencil)
         _stencil->onExitTransitionDidStart();
         _stencil->onExit();
     }
+    restoreAllProgramStates();
     CC_SAFE_RELEASE_NULL(_stencil);
     
     //initialise new stencil
@@ -307,15 +308,6 @@ void ClippingNode::setStencil(Node *stencil)
         if(this->_isTransitionFinished)
         {
             _stencil->onEnterTransitionDidFinish();
-        }
-    }
-
-    if (_stencil != nullptr)
-    {
-        _originalStencilProgramState[_stencil] = _stencil->getProgramState();
-        auto& children = _stencil->getChildren();
-        for (const auto &child : children) {
-            _originalStencilProgramState[child] = child->getProgramState();
         }
     }
 }
@@ -351,25 +343,49 @@ void ClippingNode::setInverted(bool inverted)
     _stencilStateManager->setInverted(inverted);
 }
 
-void ClippingNode::setProgramStateRecursively(Node* node, backend::ProgramState* programState)
+void ClippingNode::useAlphaTest(Node* node)
 {
-    _originalStencilProgramState[node] = node->getProgramState();
-    node->setProgramState(programState);
+    auto current = node->getProgramState();
+    // What is drawn without a texture has no alpha to test.
+    if (current && current->getUniformLocation(backend::Uniform::TEXTURE))
+    {
+        auto& replaced = _replacedProgramStates[node];
+        const float alphaThreshold = getAlphaThreshold();
+        // Someone may have given the node another program since the last frame.
+        const bool isReplaced = current == replaced.alphaTest;
+        if (!isReplaced || replaced.alphaThreshold != alphaThreshold)
+        {
+            // Every node needs a state of its own, it holds the node's texture. Labels copy it, so it has to be complete
+            // before they get it.
+            auto* program = backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_TEXTURE_COLOR_ALPHA_TEST);
+            auto programState = new (std::nothrow) backend::ProgramState(program);
+            programState->setUniform(programState->getUniformLocation("u_alpha_value"), &alphaThreshold, sizeof(alphaThreshold));
+            replaced.node = node;
+            if (!isReplaced)
+                replaced.original = current;
+            replaced.alphaTest = programState;
+            replaced.alphaThreshold = alphaThreshold;
+            node->setProgramState(programState);
+            CC_SAFE_RELEASE_NULL(programState);
+        }
+        replaced.isInStencil = true;
+    }
 
     auto& children = node->getChildren();
     for (const auto &child : children) {
-        setProgramStateRecursively(child, programState);
+        useAlphaTest(child);
     }
 }
 
 void ClippingNode::restoreAllProgramStates()
 {
-    for (auto item : _originalStencilProgramState)
+    for (auto& item : _replacedProgramStates)
     {
-        auto node = item.first;
-        auto programState = item.second;
-        node->setProgramState(programState);
+        auto& replaced = item.second;
+        if (replaced.node->getProgramState() == replaced.alphaTest)
+            replaced.node->setProgramState(replaced.original);
     }
+    _replacedProgramStates.clear();
 }
 
 

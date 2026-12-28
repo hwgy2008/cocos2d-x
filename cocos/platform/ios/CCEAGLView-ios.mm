@@ -68,9 +68,8 @@ Copyright (C) 2008 Apple Inc. All Rights Reserved.
 #import "base/CCDirector.h"
 #import "base/CCTouch.h"
 #import "base/CCIMEDispatcher.h"
-#import "renderer/backend/metal/DeviceMTL.h"
+#import "renderer/backend/metal/MetalWindow.h"
 #import "platform/ios/CCInputView-ios.h"
-#include "renderer/backend/metal/Utils.h"
 
 //CLASS IMPLEMENTATIONS:
 
@@ -150,7 +149,7 @@ Copyright (C) 2008 Apple Inc. All Rights Reserved.
         metalLayer.device = device;
         metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         metalLayer.framebufferOnly = YES;
-        cocos2d::backend::DeviceMTL::setCAMetalLayer(metalLayer);
+        cocos2d::backend::MetalWindow::getInstance().setLayer(metalLayer);
     }
     
     return self;
@@ -196,7 +195,7 @@ Copyright (C) 2008 Apple Inc. All Rights Reserved.
     size_.width *= self.contentScaleFactor;
     size_.height *= self.contentScaleFactor;
 
-    cocos2d::backend::Utils::resizeDefaultAttachmentTexture(size_.width, size_.height);
+    cocos2d::backend::MetalWindow::getInstance().setDrawableSize(size_.width, size_.height);
 
     // Avoid flicker. Issue #350
     if ([NSThread isMainThread])

@@ -28,11 +28,14 @@ THE SOFTWARE.
 ****************************************************************************/
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "2d/CCNode.h"
 #include "base/CCProtocols.h"
+#include "base/CCRefPtr.h"
 #include "renderer/CCTextureAtlas.h"
+#include "renderer/CCCustomCommand.h"
 #include "renderer/CCQuadCommand.h"
 
 NS_CC_BEGIN
@@ -266,12 +269,20 @@ protected:
     void updateBlendFunc();
     void setVertexLayout();
     void setUniformLocation();
+    bool updateStaticCommand();
     
     virtual void updateShaders(const std::string& vertexShader, const std::string& fragmentShader);
 
     TextureAtlas *_textureAtlas = nullptr;
     BlendFunc _blendFunc;
     QuadCommand _quadCommand;
+
+    // Draws the quads from buffers of their own while they do not change. Created when it is used for the first time.
+    std::unique_ptr<CustomCommand> _staticCommand;
+    /// Its own, because the node can be rendered with _quadCommand in the same frame.
+    RefPtr<backend::ProgramState> _staticProgramState;
+    uint64_t _drawnRevision = 0;  ///< Revision of the quads at the last draw.
+    uint64_t _staticRevision = 0; ///< Revision of the quads _staticCommand has.
     
     backend::UniformLocation _mvpMatrixLocaiton;
     backend::UniformLocation _textureLocation;

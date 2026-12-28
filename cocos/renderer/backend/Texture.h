@@ -21,14 +21,18 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
  ****************************************************************************/
- 
+
+
 #pragma once
 
+#include "Macros.h"
+#include "DeviceResource.h"
+#include "Handle.h"
 #include "Types.h"
 #include "base/CCRef.h"
-#include <cassert>
 
 #include <functional>
+#include <memory>
 
 CC_BACKEND_BEGIN
 /**
@@ -53,80 +57,133 @@ struct TextureDescriptor
 /**
  * A base texture
  */
-class TextureBackend : public Ref
+class CC_DLL TextureBackend : public Ref, private DeviceResource
 {
 public:
+    /// Receives RGBA pixels, 4 bytes each, row by row. nullptr and a size of 0 when reading failed.
+    using ReadCallback = std::function<void(const unsigned char*, std::size_t, std::size_t)>;
+    /// The same, but the pixels stay as long as somebody keeps the pointer.
+    using SharedReadCallback = std::function<void(const std::shared_ptr<void>&, std::size_t, std::size_t)>;
+
     /**
      * Update sampler
      * @param sampler Specifies the sampler descriptor.
      */
-    virtual void updateSamplerDescriptor(const SamplerDescriptor &sampler) = 0;
-    
+    void updateSamplerDescriptor(const SamplerDescriptor& sampler);
+
     /**
-     * Read a block of pixels from the drawable texture
+     * Read a block of pixels from the drawable texture. Waits for the GPU; prefer getBytesAsync in every-frame code.
      * @param x,y Specify the window coordinates of the first pixel that is read from the drawable texture. This location is the lower left corner of a rectangular block of pixels.
      * @param width,height Specify the dimensions of the pixel rectangle. width and height of one correspond to a single pixel.
      * @param flipImage Specifies if needs to flip the image.
-     * @param callback Specifies a call back function to deal with the image.
+     * @param callback Called once on the main thread before this function returns.
      */
-    virtual void getBytes(std::size_t x, std::size_t y, std::size_t width, std::size_t height, bool flipImage, std::function<void(const unsigned char*, std::size_t, std::size_t)> callback) = 0;
-    
-    /// Generate mipmaps.
-    virtual void generateMipmaps() = 0;
+    void getBytes(std::size_t x, std::size_t y, std::size_t width, std::size_t height, bool flipImage, ReadCallback callback);
 
     /**
-     * Update texture description.
+     * Read a block of pixels without waiting. Parameters are those of getBytes.
+     * @param callback Called once on the main thread at the start of a later frame.
+     */
+    void getBytesAsync(std::size_t x, std::size_t y, std::size_t width, std::size_t height, bool flipImage, ReadCallback callback);
+
+    /**
+     * Read a block of pixels that the callback can keep without a copy. Parameters are those of getBytes.
+     * @param wait Whether to wait like getBytes, or not, like getBytesAsync.
+     */
+    void getSharedBytes(std::size_t x, std::size_t y, std::size_t width, std::size_t height, bool flipImage, SharedReadCallback callback, bool wait);
+
+    /// Generate mipmaps.
+    void generateMipmaps();
+
+    /**
+     * Update texture description. The content becomes undefined and reads as zero until it is updated.
      * @param descriptor Specifies texture and sampler descriptor.
      */
-    virtual void updateTextureDescriptor(const TextureDescriptor& descriptor);
+    void updateTextureDescriptor(const TextureDescriptor& descriptor);
 
     /**
      * Get texture format.
      * @return Texture format.
      */
-    inline PixelFormat getTextureFormat() const { return _textureFormat; }
+    inline PixelFormat getTextureFormat() const { return _descriptor.textureFormat; }
 
     /**
      * Get texture usage. Symbolic constant can be READ, WRITE or RENDER_TARGET.
      * @return Texture usage.
      */
-    inline TextureUsage getTextureUsage() const { return _textureUsage; }
+    inline TextureUsage getTextureUsage() const { return _descriptor.textureUsage; }
 
     /**
      * Get texture type. Symbolic constant value can be either TEXTURE_2D or TEXTURE_CUBE.
      * @return Texture type.
      */
-    inline TextureType getTextureType() const { return _textureType; }
-    
+    inline TextureType getTextureType() const { return _descriptor.textureType; }
+
     /**
      * Check if mipmap had generated before.
      * @return true if the mipmap has always generated before, otherwise false.
      */
     inline bool hasMipmaps() const { return _hasMipmaps; }
 
+    /**
+     * Sets what uploads the content again after the graphics context was lost, for textures the engine fills itself. Its
+     * owner has to take it back before it is destroyed, by passing nullptr.
+     */
+    void setContentSource(std::function<void()> source);
+
+    /// False until the first update, and again after the graphics context was lost.
+    bool hasContent() const { return _hasContent; }
+
+    /// Names the texture in recorded commands.
+    TextureHandle getHandle() const { return _handle; }
+
+    /// Gives a texture that was never updated defined content. Called before every use by a draw or a pass.
+    void ensureContent()
+    {
+        if (!_hasContent)
+            defineContent();
+    }
+
 protected:
     /**
      * @param descriptor Specifies the texture descirptor.
      */
-    TextureBackend(const TextureDescriptor& descriptor);
+    explicit TextureBackend(const TextureDescriptor& descriptor);
     virtual ~TextureBackend();
-        
-    /// The bytes of all components.
-    uint8_t _bitsPerElement = 0;
-    bool _hasMipmaps = false;
-    bool _isCompressed = false;
-    uint32_t _width = 0;
-    uint32_t _height = 0;
 
-    TextureType _textureType = TextureType::TEXTURE_2D;
-    PixelFormat _textureFormat = PixelFormat::RGBA8888;
-    TextureUsage _textureUsage = TextureUsage::READ;
+    struct Region
+    {
+        uint32_t level, face, x, y, width, height;
+        bool wholeLevel, compressed;
+    };
+    /// Copies `data` unless `owner` keeps it alive until the upload is done.
+    void recordUpload(const Region& region, const void* data, std::size_t size, std::shared_ptr<void> owner = nullptr);
+    std::size_t bytesFor(std::size_t width, std::size_t height) const { return width * height * _bitsPerElement / 8; }
+
+    TextureDescriptor _descriptor;
+    uint32_t _bitsPerElement = 0;
+    bool _hasMipmaps = false;
+    /// Marks whether the first level of a defined texture was ever written.
+    void setHasContent(bool hasContent);
+
+    void recordCreate();
+
+private:
+    void defineContent();
+    void restoreAfterContextLoss() override;
+    std::string describe() const override;
+
+    TextureHandle _handle;
+    bool _hasContent = true;
+    bool _hasGeneratedMipmaps = false;
+    bool _restoresMipmaps = false;
+    std::unique_ptr<std::function<void()>> _contentSource; ///< Only few textures have one.
 };
 
 /**
  * A 2D texture.
  */
-class Texture2DBackend : public TextureBackend
+class CC_DLL Texture2DBackend : public TextureBackend
 {
 public:
     /**
@@ -136,8 +193,17 @@ public:
      * @param height Specifies the height of the texture image.
      * @param level Specifies the level-of-detail number. Level 0 is the base image level. Level n is the nth mipmap reduction image.
      */
-    virtual void updateData(uint8_t* data, std::size_t width , std::size_t height, std::size_t level) = 0;
-    
+    void updateData(uint8_t* data, std::size_t width, std::size_t height, std::size_t level);
+
+    /**
+     * Same as updateData without the copy. The data must not be changed any more.
+     * The last reference can be released on any thread, so the deleter must not touch engine objects.
+     */
+    void updateSharedData(std::shared_ptr<void> data, std::size_t width, std::size_t height, std::size_t level);
+
+    /** Defines the size of the texture and leaves its content undefined. All of it has to be updated before it is used. */
+    void reserveData(std::size_t width, std::size_t height);
+
     /**
      * Update a two-dimensional texture image in a compressed format
      * @param data Specifies a pointer to the compressed image data in memory.
@@ -146,8 +212,11 @@ public:
      * @param dataLen Specifies the totoal size of compressed image in bytes.
      * @param level Specifies the level-of-detail number. Level 0 is the base image level. Level n is the nth mipmap reduction image.
      */
-    virtual void updateCompressedData(uint8_t* data, std::size_t width , std::size_t height, std::size_t dataLen, std::size_t level) = 0;
-    
+    void updateCompressedData(uint8_t* data, std::size_t width, std::size_t height, std::size_t dataLen, std::size_t level);
+
+    /** Same as updateCompressedData without the copy, see updateSharedData. */
+    void updateSharedCompressedData(std::shared_ptr<void> data, std::size_t width, std::size_t height, std::size_t dataLen, std::size_t level);
+
     /**
      * Update a two-dimensional texture subimage
      * @param xoffset Specifies a texel offset in the x direction within the texture array.
@@ -157,8 +226,11 @@ public:
      * @param level Specifies the level-of-detail number. Level 0 is the base image level. Level n is the nth mipmap reduction image.
      * @param data Specifies a pointer to the image data in memory.
      */
-    virtual void updateSubData(std::size_t xoffset, std::size_t yoffset, std::size_t width, std::size_t height, std::size_t level, uint8_t* data) = 0;
-    
+    void updateSubData(std::size_t xoffset, std::size_t yoffset, std::size_t width, std::size_t height, std::size_t level, uint8_t* data);
+
+    /** Same as updateSubData without the copy, see updateSharedData. */
+    void updateSharedSubData(std::shared_ptr<void> data, std::size_t xoffset, std::size_t yoffset, std::size_t width, std::size_t height, std::size_t level);
+
     /**
      * Update a two-dimensional texture subimage in a compressed format
      * @param xoffset Specifies a texel offset in the x direction within the texture array.
@@ -169,31 +241,34 @@ public:
      * @param level Specifies the level-of-detail number. Level 0 is the base image level. Level n is the nth mipmap reduction image.
      * @param data Specifies a pointer to the compressed image data in memory.
      */
-    virtual void updateCompressedSubData(std::size_t xoffset, std::size_t yoffset, std::size_t width, std::size_t height, std::size_t dataLen, std::size_t level, uint8_t* data) = 0;
+    void updateCompressedSubData(std::size_t xoffset, std::size_t yoffset, std::size_t width, std::size_t height, std::size_t dataLen, std::size_t level, uint8_t* data);
 
     /**
      * Get texture width.
      * @return Texture width.
      */
-    inline std::size_t getWidth() const { return _width; }
+    inline std::size_t getWidth() const { return _descriptor.width; }
 
     /**
      * Get texture height.
      * @return Texture height.
      */
-    inline std::size_t getHeight() const { return _height; }
+    inline std::size_t getHeight() const { return _descriptor.height; }
 
-protected:
-    /**
-     * @param descriptor Specifies the texture descriptor.
-     */
-    Texture2DBackend(const TextureDescriptor& descriptor);
+private:
+    friend class Device;
+    /// Before the content of a level is replaced. The first one says how big the texture is.
+    void beginLevel(std::size_t width, std::size_t height, std::size_t level);
+    explicit Texture2DBackend(const TextureDescriptor& descriptor)
+    : TextureBackend(descriptor)
+    {
+    }
 };
 
 /**
  * A cubemap texture.
  */
-class TextureCubemapBackend : public TextureBackend
+class CC_DLL TextureCubemapBackend : public TextureBackend
 {
 public:
     /**
@@ -201,13 +276,14 @@ public:
      * @param side Specifies which slice texture of cube to be update.
      * @param data Specifies a pointer to the image data in memory.
      */
-    virtual void updateFaceData(TextureCubeFace side, void *data) = 0;
-        
-protected:
-    /**
-     * @param descriptor Specifies the texture descriptor.
-     */
-    TextureCubemapBackend(const TextureDescriptor& descriptor);
+    void updateFaceData(TextureCubeFace side, void* data);
+
+private:
+    friend class Device;
+    explicit TextureCubemapBackend(const TextureDescriptor& descriptor)
+    : TextureBackend(descriptor)
+    {
+    }
 };
 
 //end of _backend group

@@ -137,6 +137,7 @@ public:
 
     // transform & draw
     virtual void draw(cocos2d::Renderer *renderer, const cocos2d::Mat4 &transform, uint32_t flags) override;
+    virtual void setProgramState(cocos2d::backend::ProgramState* programState) override;
 
     // set local zorder, and dirty the debugdraw to make debugdraw's render layer right
     virtual void setLocalZOrder(int localZOrder) override;
@@ -223,8 +224,8 @@ protected:
 private:
     struct VertexData
     {
-        cocos2d::Color4F squareColor;
         cocos2d::Vec3 noMVPVertices;
+        cocos2d::Color4F squareColor;
     };
 
     cocos2d::Vec2 _squareVertices[4];

@@ -191,7 +191,12 @@ public:
     /** Whether or not the array buffer of the VBO needs to be updated.*/
     bool isDirty() { return _dirty; }
     /** Specify if the array buffer of the VBO needs to be updated. */
-    void setDirty(bool bDirty) { _dirty = bDirty; }
+    void setDirty(bool bDirty);
+    /** Changes whenever the quads change. No two atlases ever have the same revision, unless they are empty.
+     * @js NA
+     * @lua NA
+     */
+    uint64_t getRevision();
 
     /**Get quads total amount.
      * @js NA
@@ -213,6 +218,18 @@ public:
     
     /** Gets the quads that are going to be rendered. */
     V3F_C4B_T2F_Quad* getQuads();
+
+    /** Gets the quads for reading only, which does not count as a change.
+     * @js NA
+     * @lua NA
+     */
+    const V3F_C4B_T2F_Quad* readQuads() const { return _quads; }
+
+    /** Gets the quads to change them now. The pointer must not be kept: later changes are not noticed.
+     * @js NA
+     * @lua NA
+     */
+    V3F_C4B_T2F_Quad* changeQuads();
     
     /** Sets the quads that are going to be rendered. */
     void setQuads(V3F_C4B_T2F_Quad* quads);
@@ -230,6 +247,8 @@ private:
 protected:
     unsigned short* _indices = nullptr;
     bool _dirty = false; //indicates whether or not the array buffer of the VBO needs to be updated
+    uint64_t _revision = 0;
+    bool _isExposed = false; ///< Someone may have kept what getQuads() returned.
     /** quantity of quads that are going to be drawn */
     size_t _totalQuads = 0;
     /** quantity of quads that can be stored with the current texture atlas size */
@@ -239,9 +258,6 @@ protected:
     /** Quads that are going to be rendered */
     V3F_C4B_T2F_Quad* _quads = nullptr;
     
-#if CC_ENABLE_CACHE_TEXTURE_DATA
-    EventListenerCustom* _rendererRecreatedListener = nullptr;
-#endif
 };
 
 // end of textures group

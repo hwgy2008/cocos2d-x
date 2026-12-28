@@ -28,6 +28,7 @@
 #include "platform/ios/CCEAGLView-ios.h"
 #include "platform/ios/CCDirectorCaller-ios.h"
 #include "platform/ios/CCGLViewImpl-ios.h"
+#include "renderer/backend/metal/MetalWindow.h"
 #include "base/CCTouch.h"
 #include "base/CCDirector.h"
 
@@ -207,6 +208,11 @@ void GLViewImpl::end()
     release();
 }
 
+
+backend::SurfaceHost* GLViewImpl::getSurfaceHost()
+{
+    return &backend::MetalWindow::getInstance();
+}
 
 void GLViewImpl::swapBuffers()
 {

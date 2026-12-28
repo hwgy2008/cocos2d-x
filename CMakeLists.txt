@@ -57,6 +57,9 @@ set(BUILD_ENGINE_DONE ON)
 # add cpp tests default
 add_subdirectory(${COCOS2DX_ROOT_PATH}/tests/cpp-empty-test ${ENGINE_BINARY_PATH}/tests/cpp-empty-test)
 add_subdirectory(${COCOS2DX_ROOT_PATH}/tests/cpp-tests ${ENGINE_BINARY_PATH}/tests/cpp-tests)
+if(NOT IOS)
+  add_subdirectory(${COCOS2DX_ROOT_PATH}/tests/backend-tests ${ENGINE_BINARY_PATH}/tests/backend-tests)
+endif()
 
 if(BUILD_LUA_LIBS)
   add_subdirectory(${COCOS2DX_ROOT_PATH}/tests/lua-empty-test/project ${ENGINE_BINARY_PATH}/tests/lua-empty-test)

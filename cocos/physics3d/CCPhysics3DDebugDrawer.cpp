@@ -148,6 +148,7 @@ void Physics3DDebugDrawer::init()
     _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
     _customCommand.setBeforeCallback(CC_CALLBACK_0(Physics3DDebugDrawer::onBeforeDraw, this));
     _customCommand.setAfterCallback(CC_CALLBACK_0(Physics3DDebugDrawer::onAfterDraw, this));
+    _customCommand.setNativeCallbacks(false);
 }
 
 void Physics3DDebugDrawer::onBeforeDraw()

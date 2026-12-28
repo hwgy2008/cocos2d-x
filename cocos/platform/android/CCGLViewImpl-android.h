@@ -45,6 +45,7 @@ public:
     void swapBuffers() override;
     void setIMEKeyboardState(bool bOpen) override;
     virtual Rect getSafeAreaRect() const override;
+    virtual backend::SurfaceHost* getSurfaceHost() override;
 
 protected:
     GLViewImpl();

@@ -53,12 +53,15 @@ THE SOFTWARE.
 #include "base/ccMacros.h"
 #include "base/CCEventDispatcher.h"
 #include "base/CCEventCustom.h"
+#include "base/CCEventType.h"
 #include "base/CCConsole.h"
 #include "base/CCAutoreleasePool.h"
 #include "base/CCConfiguration.h"
 #include "base/CCAsyncTaskPool.h"
 #include "base/ObjectFactory.h"
 #include "platform/CCApplication.h"
+#include "renderer/backend/Device.h"
+#include "renderer/backend/thread/FrameScheduler.h"
 #include "renderer/backend/ProgramCache.h"
 
 #if CC_ENABLE_SCRIPT_BINDING
@@ -249,6 +252,9 @@ void Director::drawScene()
 {
     _renderer->beginFrame();
 
+    //clear draw stats
+    _renderer->clearDrawStats();
+
     // calculate "global" dt
     calculateDeltaTime();
     
@@ -284,9 +290,6 @@ void Director::drawScene()
 #if (CC_USE_PHYSICS || (CC_USE_3D_PHYSICS && CC_ENABLE_BULLET_INTEGRATION) || CC_USE_NAVMESH)
         _runningScene->stepPhysicsAndNavigation(_deltaTime);
 #endif
-        //clear draw stats
-        _renderer->clearDrawStats();
-        
         //render the scene
         if(_openGLView)
             _openGLView->renderScene(_runningScene, _renderer);
@@ -295,6 +298,7 @@ void Director::drawScene()
     }
 
     // draw the notifications node
+    _renderer->beginVisit(nullptr);
     if (_notificationNode)
     {
         _notificationNode->visit(_renderer, Mat4::IDENTITY, 0);
@@ -308,6 +312,7 @@ void Director::drawScene()
         showStats();
 #endif
     }
+    _renderer->endVisit();
     
    _renderer->render();
 
@@ -320,7 +325,10 @@ void Director::drawScene()
     // swap buffers
     if (_openGLView)
     {
-        _openGLView->swapBuffers();
+        if (_openGLView->getSurfaceHost())
+            _renderer->present();
+        else
+            _openGLView->swapBuffers();
     }
     
     _renderer->endFrame();
@@ -394,6 +402,7 @@ void Director::setOpenGLView(GLView *openGLView)
         }
 
        _renderer->init();
+       _renderer->startRenderThread(_openGLView);
 
         if (_eventDispatcher)
         {
@@ -459,6 +468,7 @@ void Director::initMatrixStack()
 
     _modelViewMatrixStack.push(Mat4::IDENTITY);
     _projectionMatrixStack.push(Mat4::IDENTITY);
+    _projectionId = 0;
     _textureMatrixStack.push(Mat4::IDENTITY);
 }
 
@@ -476,6 +486,7 @@ void Director::popMatrix(MATRIX_STACK_TYPE type)
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION == type)
     {
         _projectionMatrixStack.pop();
+        _projectionId = 0;
     }
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE == type)
     {
@@ -496,6 +507,7 @@ void Director::loadIdentityMatrix(MATRIX_STACK_TYPE type)
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION == type)
     {
         _projectionMatrixStack.top() = Mat4::IDENTITY;
+        _projectionId = 0;
     }
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE == type)
     {
@@ -517,6 +529,7 @@ void Director::loadMatrix(MATRIX_STACK_TYPE type, const Mat4& mat)
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION == type)
     {
         _projectionMatrixStack.top() = mat;
+        _projectionId = 0;
     }
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE == type)
     {
@@ -537,6 +550,7 @@ void Director::multiplyMatrix(MATRIX_STACK_TYPE type, const Mat4& mat)
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION == type)
     {
         _projectionMatrixStack.top() *= mat;
+        _projectionId = 0;
     }
     else if(MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE == type)
     {
@@ -557,6 +571,7 @@ void Director::pushMatrix(MATRIX_STACK_TYPE type)
     else if(type == MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION)
     {
         _projectionMatrixStack.push(_projectionMatrixStack.top());
+        _projectionId = 0;
     }
     else if(type == MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE)
     {
@@ -566,6 +581,47 @@ void Director::pushMatrix(MATRIX_STACK_TYPE type)
     {
         CCASSERT(false, "unknown matrix stack type");
     }
+}
+
+void Director::pushMatrix(MATRIX_STACK_TYPE type, const Mat4& mat)
+{
+    if(type == MATRIX_STACK_TYPE::MATRIX_STACK_MODELVIEW)
+    {
+        _modelViewMatrixStack.push(mat);
+    }
+    else if(type == MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION)
+    {
+        _projectionMatrixStack.push(mat);
+        _projectionId = 0;
+    }
+    else if(type == MATRIX_STACK_TYPE::MATRIX_STACK_TEXTURE)
+    {
+        _textureMatrixStack.push(mat);
+    }
+    else
+    {
+        CCASSERT(false, "unknown matrix stack type");
+    }
+}
+
+uint32_t Director::getProjectionId()
+{
+    if (_projectionId)
+        return _projectionId;
+
+    // The cameras of a scene come back every frame with the same matrices.
+    const auto& matrix = _projectionMatrixStack.top();
+    for (const auto& known : _knownProjections)
+    {
+        if (known.id && memcmp(known.matrix.m, matrix.m, sizeof(matrix.m)) == 0)
+            return _projectionId = known.id;
+    }
+    auto& oldest = _knownProjections[_lastProjectionId % _knownProjections.size()];
+    if (++_lastProjectionId == 0)
+        ++_lastProjectionId;
+    oldest.matrix = matrix;
+    oldest.id = _lastProjectionId;
+    return _projectionId = _lastProjectionId;
 }
 
 const Mat4& Director::getMatrix(MATRIX_STACK_TYPE type) const
@@ -656,8 +712,18 @@ void Director::purgeCachedData()
         // Note: some tests such as ActionsTest are leaking refcounted textures
         // There should be no test textures left in the cache
         log("%s\n", _textureCache->getCachedTextureInfo().c_str());
+        backend::Device::getInstance()->scheduler().trimMemory();
     }
     FileUtils::getInstance()->purgeCachedEntries();
+}
+
+void Director::freeUnusedMemory()
+{
+    FontAtlasCache::removeUnusedAtlases();
+    _renderer->_trianglesBatcher.releaseKept();
+    if (auto device = backend::Device::getExistingInstance())
+        device->scheduler().trimMemory();
+    _eventDispatcher->dispatchCustomEvent(EVENT_MEMORY_LOW);
 }
 
 float Director::getZEye() const
@@ -942,6 +1008,10 @@ void Director::restart()
 
 void Director::reset()
 {
+    // Those who wait for pixels get them while everything they may use still exists.
+    if (auto device = backend::Device::getExistingInstance())
+        device->scheduler().finishReadbacks();
+
 #if CC_ENABLE_GC_FOR_NATIVE_OBJECTS
     auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
 #endif // CC_ENABLE_GC_FOR_NATIVE_OBJECTS
@@ -1034,8 +1104,9 @@ void Director::purgeDirector()
 {
     reset();
 
-//    CHECK_GL_ERROR_DEBUG();
-    
+    // Needs the window, and nothing may be drawn to it any more once it closes.
+    backend::Device::destroyInstance();
+
     // OpenGL view
     if (_openGLView)
     {
@@ -1066,7 +1137,9 @@ void Director::restartDirector()
     // Real restart in script level
 #if CC_ENABLE_SCRIPT_BINDING
     ScriptEvent scriptEvent(kRestartGame, nullptr);
-    ScriptEngineManager::getInstance()->getScriptEngine()->sendEvent(&scriptEvent);
+    // Projects without scripts have no engine, even if the bindings are compiled in.
+    if (auto engine = ScriptEngineManager::getInstance()->getScriptEngine())
+        engine->sendEvent(&scriptEvent);
 #endif
 }
 

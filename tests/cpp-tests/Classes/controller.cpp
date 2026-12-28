@@ -23,6 +23,7 @@
  ****************************************************************************/
 
 #include "controller.h"
+#include "RestoredTest.h"
 #include <functional>
 #include <chrono>
 #include "BaseTest.h"
@@ -43,7 +44,6 @@ class RootTests : public TestList
 public:
     RootTests()
     {
-        //addTest("Node: Scene3D", [](){return new (std::nothrow) Scene3DTests(); });
         addTest("ActionManager", [](){return new (std::nothrow) ActionManagerTests(); });
         addTest("Actions - Basic", [](){ return new (std::nothrow) ActionsTests(); });
         addTest("Actions - Ease", [](){return new (std::nothrow) ActionsEaseTests(); });
@@ -127,6 +127,8 @@ public:
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_MAC || CC_TARGET_PLATFORM == CC_PLATFORM_WIN32 || CC_TARGET_PLATFORM == CC_PLATFORM_LINUX)
         addTest("Window Test", []() { return new WindowTests(); }); // TODO wrong effect
 #endif
+        addTest("Restored Rendering Tests", []() { return new RestoredRenderingTests(); });
+        addTest("Node: Scene3D", []() { return new Scene3DTests(); });
     }
 };
 
@@ -404,6 +406,43 @@ bool TestController::checkTest(TestCase* testCase)
     }
 
     return true;
+}
+
+void TestController::forEachTestCase(const TestCaseVisitor& visitor)
+{
+    visitTestList(_rootTestList, visitor);
+}
+
+void TestController::visitTestList(TestList* testList, const TestCaseVisitor& visitor)
+{
+    for (size_t i = 0; i < testList->_testCallbacks.size(); ++i)
+    {
+        if (!testList->_testCallbacks[i]) continue;
+        auto test = testList->_testCallbacks[i]();
+        test->setTestParent(testList);
+        test->setTestName(testList->_childTestNames[i]);
+        if (test->isTestList())
+        {
+            visitTestList(static_cast<TestList*>(test), visitor);
+        }
+        else
+        {
+            auto suite = static_cast<TestSuite*>(test);
+            for (size_t k = 0; k < suite->_testCallbacks.size(); ++k)
+            {
+                auto caseName = suite->_childTestNames[k];
+                visitor(suite->getTestName() + "/" + caseName, suite->_testCallbacks[k], [suite, caseName, k](Scene* scene) {
+                    TestController::getInstance()->setCurrTestSuite(suite);
+                    suite->_currTestIndex = static_cast<int>(k);
+                    auto transition = dynamic_cast<TransitionScene*>(scene);
+                    auto testCase = static_cast<TestCase*>(transition ? transition->getInScene() : scene);
+                    testCase->setTestSuite(suite);
+                    testCase->setTestCaseName(caseName);
+                });
+            }
+        }
+        test->release();
+    }
 }
 
 void TestController::handleCrash()
