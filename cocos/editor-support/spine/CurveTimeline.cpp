@@ -44,25 +44,36 @@ const float CurveTimeline::STEPPED = 1;
 const float CurveTimeline::BEZIER = 2;
 const int CurveTimeline::BEZIER_SIZE = 10 * 2 - 1;
 
+// Most segments that the editor exports are linear or stepped, so only those with a curve take memory for its points:
+// _curves[0]            the number of segments, one less than the keyframes
+// _curves[1 + segment]  0 is linear, 1 is stepped, otherwise the start of its curve in _curves
+// 18 numbers from there  x and y of the nine points of the curve
+namespace {
+	const int POINT_VALUES = 18;
+}
+
 CurveTimeline::CurveTimeline(int frameCount) {
 	assert(frameCount > 0);
 
-	_curves.setSize((frameCount - 1) * BEZIER_SIZE, 0);
+	// Sets the capacity first, or setSize would reserve three quarters more.
+	_curves.ensureCapacity(frameCount);
+	_curves.setSize(frameCount, LINEAR);
+	_curves[0] = static_cast<float>(frameCount - 1);
 }
 
 CurveTimeline::~CurveTimeline() {
 }
 
 size_t CurveTimeline::getFrameCount() {
-	return _curves.size() / BEZIER_SIZE + 1;
+	return static_cast<size_t>(_curves[0]) + 1;
 }
 
 void CurveTimeline::setLinear(size_t frameIndex) {
-	_curves[frameIndex * BEZIER_SIZE] = LINEAR;
+	_curves[1 + frameIndex] = LINEAR;
 }
 
 void CurveTimeline::setStepped(size_t frameIndex) {
-	_curves[frameIndex * BEZIER_SIZE] = STEPPED;
+	_curves[1 + frameIndex] = STEPPED;
 }
 
 void CurveTimeline::setCurve(size_t frameIndex, float cx1, float cy1, float cx2, float cy2) {
@@ -71,11 +82,19 @@ void CurveTimeline::setCurve(size_t frameIndex, float cx1, float cy1, float cx2,
 	float ddfx = tmpx * 2 + dddfx, ddfy = tmpy * 2 + dddfy;
 	float dfx = cx1 * 0.3f + tmpx + dddfx * 0.16666667f, dfy = cy1 * 0.3f + tmpy + dddfy * 0.16666667f;
 
-	size_t i = frameIndex * BEZIER_SIZE;
-	_curves[i++] = BEZIER;
+	size_t i;
+	if (_curves[1 + frameIndex] > STEPPED) {
+		// This segment has a curve already, which is overwritten.
+		i = static_cast<size_t>(_curves[1 + frameIndex]);
+	} else {
+		i = _curves.size();
+		_curves.ensureCapacity(i + POINT_VALUES);
+		_curves.setSize(i + POINT_VALUES, 0);
+		_curves[1 + frameIndex] = static_cast<float>(i);
+	}
 
 	float x = dfx, y = dfy;
-	for (size_t n = i + BEZIER_SIZE - 1; i < n; i += 2) {
+	for (size_t n = i + POINT_VALUES; i < n; i += 2) {
 		_curves[i] = x;
 		_curves[i + 1] = y;
 		dfx += ddfx;
@@ -89,8 +108,7 @@ void CurveTimeline::setCurve(size_t frameIndex, float cx1, float cy1, float cx2,
 
 float CurveTimeline::getCurvePercent(size_t frameIndex, float percent) {
 	percent = MathUtil::clamp(percent, 0, 1);
-	size_t i = frameIndex * BEZIER_SIZE;
-	float type = _curves[i];
+	float type = _curves[1 + frameIndex];
 
 	if (type == LINEAR) {
 		return percent;
@@ -100,9 +118,9 @@ float CurveTimeline::getCurvePercent(size_t frameIndex, float percent) {
 		return 0;
 	}
 
-	i++;
+	size_t i = static_cast<size_t>(type);
 	float x = 0;
-	for (size_t start = i, n = i + BEZIER_SIZE - 1; i < n; i += 2) {
+	for (size_t start = i, n = i + POINT_VALUES; i < n; i += 2) {
 		x = _curves[i];
 		if (x >= percent) {
 			float prevX, prevY;
@@ -123,5 +141,5 @@ float CurveTimeline::getCurvePercent(size_t frameIndex, float percent) {
 }
 
 float CurveTimeline::getCurveType(size_t frameIndex) {
-	return _curves[frameIndex * BEZIER_SIZE];
+	return _curves[1 + frameIndex] > STEPPED ? BEZIER : _curves[1 + frameIndex];
 }

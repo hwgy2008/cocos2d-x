@@ -1,8 +1,8 @@
 /******************************************************************************
  * Spine Runtimes License Agreement
- * Last updated May 1, 2019. Replaces all prior versions.
+ * Last updated April 5, 2025. Replaces all prior versions.
  *
- * Copyright (c) 2013-2019, Esoteric Software LLC
+ * Copyright (c) 2013-2025, Esoteric Software LLC
  *
  * Integration of the Spine Runtimes into software or otherwise creating
  * derivative works of the Spine Runtimes is permitted under the terms and
@@ -15,375 +15,411 @@
  * Spine Editor license and redistribution of the Products in any form must
  * include this license and copyright notice.
  *
- * THIS SOFTWARE IS PROVIDED BY ESOTERIC SOFTWARE LLC "AS IS" AND ANY EXPRESS
- * OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
- * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN
- * NO EVENT SHALL ESOTERIC SOFTWARE LLC BE LIABLE FOR ANY DIRECT, INDIRECT,
- * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
- * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES, BUSINESS
- * INTERRUPTION, OR LOSS OF USE, DATA, OR PROFITS) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
- * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
- * EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THE SPINE RUNTIMES ARE PROVIDED BY ESOTERIC SOFTWARE LLC "AS IS" AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL ESOTERIC SOFTWARE LLC BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES,
+ * BUSINESS INTERRUPTION, OR LOSS OF USE, DATA, OR PROFITS) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
 #include <spine/spine-cocos2dx.h>
-#if COCOS2D_VERSION >= 0x00040000
 
-#include <spine/Extension.h>
-#include <algorithm>
-#include <stddef.h> // offsetof
 #include "base/ccTypes.h"
 #include "base/ccUtils.h"
+#include <algorithm>
+#include <spine/Extension.h>
+#include <stddef.h>// offsetof
 
-#include "xxhash.h"
-#include "renderer/ccShaders.h"
 #include "renderer/backend/Device.h"
+#include <spine/v4/GpuMemory.h>
+#include "renderer/ccShaders.h"
+#include "xxhash.h"
 
 USING_NS_CC;
-#define EVENT_AFTER_DRAW_RESET_POSITION "director_after_draw"
 using std::max;
-#define INITIAL_SIZE (10000)
 #define MAX_VERTICES 64000
 #define MAX_INDICES 64000
 
+#define STRINGIFY(A) #A
+
 namespace {
 
-    std::shared_ptr<backend::ProgramState>  __twoColorProgramState = nullptr;
-    backend::UniformLocation                __locPMatrix;
-    backend::UniformLocation                __locTexture;
+	const char *TWO_COLOR_TINT_VERTEX_SHADER = STRINGIFY(
+			uniform mat4 u_PMatrix;
+			attribute vec4 a_position;
+			attribute vec4 a_color;
+			attribute vec4 a_color2;
+			attribute vec2 a_texCoords;
 
-    void initTwoColorProgramState()
-    {
-        if (__twoColorProgramState)
-        {
-            return;
-        }
-        auto program = backend::Device::getInstance()->newProgram(spineTwoColorTint_vert, spineTwoColorTint_frag);
-        auto* programState = new backend::ProgramState(program);
-        program->autorelease();
+    \n #ifdef GL_ES\n
+					varying lowp vec4 v_light;
+			varying lowp vec4 v_dark;
+			varying highp vec2 v_texCoord;
+    \n #else \n
+					varying vec4 v_light;
+			varying vec4 v_dark;
+			varying vec2 v_texCoord;
 
-        __locPMatrix = programState->getUniformLocation("u_PMatrix");
-        __locTexture = programState->getUniformLocation("u_texture");
+    \n #endif \n
 
-        auto layout = programState->getVertexLayout();
+			void main() {
+				v_light = a_color;
+				v_dark = a_color2;
+				v_texCoord = a_texCoords;
+				gl_Position = u_PMatrix * a_position;
+			});
 
-        auto locPosition = programState->getAttributeLocation("a_position");
-        auto locTexcoord = programState->getAttributeLocation("a_texCoords");
-        auto locColor = programState->getAttributeLocation("a_color");
-        auto locColor2 = programState->getAttributeLocation("a_color2");
+	// Desktop OpenGL does not know precision qualifiers like highp, so they can only be in the part for GL_ES.
+	// Fragment shaders of OpenGL ES 2.0 may not support highp, mediump is used then.
+	const char *TWO_COLOR_TINT_FRAGMENT_SHADER = STRINGIFY(
+        \n #ifdef GL_ES\n
+					precision mediump float;
+    \n #ifdef GL_FRAGMENT_PRECISION_HIGH\n
+					varying highp vec2 v_texCoord;
+    \n #else \n
+					varying mediump vec2 v_texCoord;
+    \n #endif \n
+    \n #else \n
+					varying vec2 v_texCoord;
+    \n #endif \n
+							uniform sampler2D u_texture;
+			varying vec4 v_light;
+			varying vec4 v_dark;
 
-        layout->setAttribute("a_position", locPosition, backend::VertexFormat::FLOAT3, offsetof(spine::V3F_C4B_C4B_T2F, position), false);
-        layout->setAttribute("a_color", locColor, backend::VertexFormat::UBYTE4, offsetof(spine::V3F_C4B_C4B_T2F, color), true);
-        layout->setAttribute("a_color2", locColor2, backend::VertexFormat::UBYTE4, offsetof(spine::V3F_C4B_C4B_T2F, color2), true);
-        layout->setAttribute("a_texCoords", locTexcoord, backend::VertexFormat::FLOAT2, offsetof(spine::V3F_C4B_C4B_T2F, texCoords), false);
-        layout->setLayout(sizeof(spine::V3F_C4B_C4B_T2F));
+			void main() {
+				vec4 texColor = texture2D(u_texture, v_texCoord);
+				float alpha = texColor.a * v_light.a;
+				gl_FragColor.a = alpha;
+				gl_FragColor.rgb = ((texColor.a - 1.0) * v_dark.a + 1.0 - texColor.rgb) * v_dark.rgb + texColor.rgb * v_light.rgb;
+			});
 
-        __twoColorProgramState = std::shared_ptr<backend::ProgramState>(programState);
-    }
+	std::shared_ptr<backend::ProgramState> __twoColorProgramState = nullptr;
 
-}
+	/// What the program does not have is left out. Programs of the engine have other names for some of it, a program of the game may use either.
+	static void updateProgramStateLayout(backend::ProgramState *programState) {
+		auto layout = programState->getVertexLayout();
+
+		auto locPosition = programState->getAttributeLocation("a_position");
+		auto locColor = programState->getAttributeLocation("a_color");
+		auto locColor2 = programState->getAttributeLocation("a_color2");
+
+		layout->setAttribute("a_position", locPosition, backend::VertexFormat::FLOAT3, offsetof(spine::V3F_C4B_C4B_T2F, position), false);
+		layout->setAttribute("a_color", locColor, backend::VertexFormat::UBYTE4, offsetof(spine::V3F_C4B_C4B_T2F, color), true);
+		layout->setAttribute("a_color2", locColor2, backend::VertexFormat::UBYTE4, offsetof(spine::V3F_C4B_C4B_T2F, color2), true);
+		for (const char *name : {"a_texCoords", "a_texCoord"})
+			layout->setAttribute(name, programState->getAttributeLocation(name), backend::VertexFormat::FLOAT2, offsetof(spine::V3F_C4B_C4B_T2F, texCoords), false);
+		layout->setLayout(sizeof(spine::V3F_C4B_C4B_T2F));
+	}
+
+	static void initTwoColorProgramState() {
+		if (__twoColorProgramState) {
+			return;
+		}
+		const char *vertexShader = TWO_COLOR_TINT_VERTEX_SHADER, *fragmentShader = TWO_COLOR_TINT_FRAGMENT_SHADER;
+#ifdef CC_USE_VULKAN
+		// The engine finds shaders that were built with the game by their source. The one it has uses the same algorithm and the same names of
+		// attributes and constants.
+		if (!spine::canCompileShaders()) {
+			vertexShader = spineTwoColorTint_vert;
+			fragmentShader = spineTwoColorTint_frag;
+		}
+#endif
+		auto program = backend::Device::getInstance()->newProgram(vertexShader, fragmentShader);
+		auto *programState = new backend::ProgramState(program);
+		program->release();
+
+		updateProgramStateLayout(programState);
+
+		__twoColorProgramState = std::shared_ptr<backend::ProgramState>(programState);
+	}
+
+}// namespace
 
 namespace spine {
 
-TwoColorTrianglesCommand::TwoColorTrianglesCommand() :_materialID(0), _texture(nullptr), _blendType(BlendFunc::DISABLE) {
-	_type = RenderCommand::Type::CUSTOM_COMMAND;
-}
-
-void TwoColorTrianglesCommand::init(float globalOrder, cocos2d::Texture2D *texture, BlendFunc blendType, const TwoColorTriangles& triangles, const Mat4& mv, uint32_t flags, backend::ProgramState* programState) {
-
-    updateCommandPipelineDescriptor(programState);
-    if (!programState)
-    {
-        const cocos2d::Mat4& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-
-        auto finalMatrix = projectionMat * mv;
-
-        _programState->setUniform(_locPMatrix, finalMatrix.m, sizeof(finalMatrix.m));
-        _programState->setTexture(_locTexture, 0, texture->getBackendTexture());
-    }
-
-
-    RenderCommand::init(globalOrder, mv, flags);
-
-    _triangles = triangles;
-    if (_triangles.indexCount % 3 != 0) {
-        int count = _triangles.indexCount;
-        _triangles.indexCount = count / 3 * 3;
-        CCLOGERROR("Resize indexCount from %d to %d, size must be multiple times of 3", count, _triangles.indexCount);
-    }
-
-    _mv = mv;
-
-    if (_blendType.src != blendType.src || _blendType.dst != blendType.dst ||
-        _texture != texture->getBackendTexture() || _pipelineDescriptor.programState != _programState)
-    {
-		_texture = texture->getBackendTexture();
-		_blendType = blendType;
-
-        _prog = _programState->getProgram();
-
-        auto& blendDescriptor = _pipelineDescriptor.blendDescriptor;
-        blendDescriptor.blendEnabled = true;
-        blendDescriptor.sourceRGBBlendFactor = blendDescriptor.sourceAlphaBlendFactor = blendType.src;
-        blendDescriptor.destinationRGBBlendFactor = blendDescriptor.destinationAlphaBlendFactor = blendType.dst;
-
-		generateMaterialID();
-	}
-}
-
-
-
-void TwoColorTrianglesCommand::updateCommandPipelineDescriptor(backend::ProgramState* programState)
-{
-    if (!__twoColorProgramState)
-    {
-        initTwoColorProgramState();
-    }
-
-    CC_SAFE_RETAIN(programState);
-    CC_SAFE_RELEASE_NULL(_programState);
-    _programState = programState ? programState : __twoColorProgramState->clone();
-    _locPMatrix = __locPMatrix;
-    _locTexture = __locTexture;
-    _pipelineDescriptor.programState = _programState;
-}
-
-TwoColorTrianglesCommand::~TwoColorTrianglesCommand()
-{
-    CC_SAFE_RELEASE_NULL(_programState);
-}
-
-void TwoColorTrianglesCommand::generateMaterialID() {
-	// do not batch if using custom uniforms (since we cannot batch) it
-
-
-    struct
-    {
-        void* texture;
-        void* prog;
-        backend::BlendFactor src;
-        backend::BlendFactor dst;
-    }hashMe;
-
-    // NOTE: Initialize hashMe struct to make the value of padding bytes be filled with zero.
-    // It's important since XXH32 below will also consider the padding bytes which probably
-    // are set to random values by different compilers.
-    memset(&hashMe, 0, sizeof(hashMe));
-
-    hashMe.texture = _texture;
-    hashMe.src = _blendType.src;
-    hashMe.dst = _blendType.dst;
-    hashMe.prog = _prog;
-    _materialID = XXH32((const void*)&hashMe, sizeof(hashMe), 0);
-}
-
-
-void TwoColorTrianglesCommand::draw(Renderer *r) {
-	SkeletonTwoColorBatch::getInstance()->batch(r, this);
-}
-
-void TwoColorTrianglesCommand::updateVertexAndIndexBuffer(Renderer *r, V3F_C4B_C4B_T2F *vertices, int verticesSize, uint16_t *indices, int indicesSize)
-{
-    if(verticesSize != _vertexCapacity)
-        createVertexBuffer(sizeof(V3F_C4B_C4B_T2F), verticesSize, CustomCommand::BufferUsage::DYNAMIC);
-    if(indicesSize != _indexCapacity)
-        createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, indicesSize, CustomCommand::BufferUsage::DYNAMIC);
-
-    updateVertexBuffer(vertices, sizeof(V3F_C4B_C4B_T2F) * verticesSize);
-    updateIndexBuffer(indices, sizeof(uint16_t) * indicesSize);
-}
-
-
-static SkeletonTwoColorBatch* instance = nullptr;
-
-SkeletonTwoColorBatch* SkeletonTwoColorBatch::getInstance () {
-	if (!instance) instance = new SkeletonTwoColorBatch();
-	return instance;
-}
-
-void SkeletonTwoColorBatch::destroyInstance () {
-	if (instance) {
-		delete instance;
-		instance = nullptr;
-	}
-}
-
-SkeletonTwoColorBatch::SkeletonTwoColorBatch () : _vertexBuffer(0), _indexBuffer(0) {
-    _commandsPool.reserve(INITIAL_SIZE);
-	for (unsigned int i = 0; i < INITIAL_SIZE; i++) {
-		_commandsPool.push_back(new TwoColorTrianglesCommand());
+	TwoColorTrianglesCommand::TwoColorTrianglesCommand() : _materialID(0), _texture(nullptr), _blendType(BlendFunc::DISABLE) {
+		_type = RenderCommand::Type::CUSTOM_COMMAND;
 	}
 
-	reset ();
+	void TwoColorTrianglesCommand::init(float globalOrder, cocos2d::Texture2D *texture, cocos2d::backend::ProgramState *programState, BlendFunc blendType, const TwoColorTriangles &triangles, const Mat4 &mv, uint32_t flags) {
 
-	// callback after drawing is finished so we can clear out the batch state
-	// for the next frame
-	Director::getInstance()->getEventDispatcher()->addCustomEventListener(EVENT_AFTER_DRAW_RESET_POSITION, [this](EventCustom* eventCustom){
-		this->update(0);
-	});
+		updateCommandPipelineDescriptor(programState);
+		const cocos2d::Mat4 &projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
 
-}
+		auto finalMatrix = projectionMat * mv;
 
-SkeletonTwoColorBatch::~SkeletonTwoColorBatch () {
-	Director::getInstance()->getEventDispatcher()->removeCustomEventListeners(EVENT_AFTER_DRAW_RESET_POSITION);
+		for (auto &location : _locMatrices)
+			if (location) _programState->setUniform(location, finalMatrix.m, sizeof(finalMatrix.m));
+		_programState->setTexture(_locTexture, 0, texture->getBackendTexture());
 
-	for (unsigned int i = 0; i < _commandsPool.size(); i++) {
-		delete _commandsPool[i];
-		_commandsPool[i] = nullptr;
-	}
+		RenderCommand::init(globalOrder, mv, flags);
 
-	delete[] _vertexBuffer;
-	delete[] _indexBuffer;
-}
+		_triangles = triangles;
+		if (_triangles.indexCount % 3 != 0) {
+			int count = _triangles.indexCount;
+			_triangles.indexCount = count / 3 * 3;
+			CCLOGERROR("Resize indexCount from %d to %d, size must be multiple times of 3", count, _triangles.indexCount);
+		}
 
-void SkeletonTwoColorBatch::update (float delta) {
-	reset();
-}
+		_mv = mv;
 
-V3F_C4B_C4B_T2F* SkeletonTwoColorBatch::allocateVertices(uint32_t numVertices) {
-	if (_vertices.size() - _numVertices < numVertices) {
-		V3F_C4B_C4B_T2F* oldData = _vertices.data();
-		_vertices.resize((_vertices.size() + numVertices) * 2 + 1);
-		V3F_C4B_C4B_T2F* newData = _vertices.data();
-		for (uint32_t i = 0; i < this->_nextFreeCommand; i++) {
-			TwoColorTrianglesCommand* command = _commandsPool[i];
-			TwoColorTriangles& triangles = (TwoColorTriangles&)command->getTriangles();
-			triangles.verts = newData + (triangles.verts - oldData);
+		if (_blendType.src != blendType.src || _blendType.dst != blendType.dst ||
+			_texture != texture->getBackendTexture() || _pipelineDescriptor.programState != _programState) {
+			_texture = texture->getBackendTexture();
+			_blendType = blendType;
+
+			_prog = _programState->getProgram();
+
+			auto &blendDescriptor = _pipelineDescriptor.blendDescriptor;
+			blendDescriptor.blendEnabled = true;
+			blendDescriptor.sourceRGBBlendFactor = blendDescriptor.sourceAlphaBlendFactor = blendType.src;
+			blendDescriptor.destinationRGBBlendFactor = blendDescriptor.destinationAlphaBlendFactor = blendType.dst;
+
+			generateMaterialID();
 		}
 	}
 
-	V3F_C4B_C4B_T2F* vertices = _vertices.data() + _numVertices;
-	_numVertices += numVertices;
-	return vertices;
-}
+	void TwoColorTrianglesCommand::updateCommandPipelineDescriptor(cocos2d::backend::ProgramState *programState) {
+		if (!__twoColorProgramState) {
+			initTwoColorProgramState();
+		}
 
+		// A program state of the node is copied every time: commands of a node may have different textures. With a shared state, the earlier ones
+		// would be drawn with the texture of the last.
+		// The default program state never changes, so it is used again if the command had it the last time.
+		if (programState != nullptr || !_usesDefaultProgramState) {
+			CC_SAFE_RELEASE(_programState);
+			_programState = (programState != nullptr ? programState : __twoColorProgramState.get())->clone();
+			_usesDefaultProgramState = programState == nullptr;
+			if (programState != nullptr) {
+				_programState->shareVertexLayout(nullptr);// the copy still has the one of the node, whose vertices may be different
+				updateProgramStateLayout(_programState);
+			}
+			_locMatrices[0] = _programState->getUniformLocation("u_PMatrix");
+			_locMatrices[1] = _programState->getUniformLocation("u_MVPMatrix");
+			_locTexture = _programState->getUniformLocation("u_texture");
+		}
 
-void SkeletonTwoColorBatch::deallocateVertices(uint32_t numVertices) {
-	_numVertices -= numVertices;
-}
+		CCASSERT(_programState, "programState should not be null");
+		_pipelineDescriptor.programState = _programState;
+	}
 
+	TwoColorTrianglesCommand::~TwoColorTrianglesCommand() {
+		CC_SAFE_RELEASE_NULL(_programState);
+	}
 
-unsigned short* SkeletonTwoColorBatch::allocateIndices(uint32_t numIndices) {
-	if (_indices.getCapacity() - _indices.size() < numIndices) {
-		unsigned short* oldData = _indices.buffer();
-		int oldSize =_indices.size();
-		_indices.ensureCapacity(_indices.size() + numIndices);
-		unsigned short* newData = _indices.buffer();
-		for (uint32_t i = 0; i < this->_nextFreeCommand; i++) {
-			TwoColorTrianglesCommand* command = _commandsPool[i];
-			TwoColorTriangles& triangles = (TwoColorTriangles&)command->getTriangles();
-			if (triangles.indices >= oldData && triangles.indices < oldData + oldSize) {
-				triangles.indices = newData + (triangles.indices - oldData);
+	void TwoColorTrianglesCommand::releaseResources() {
+		if (_programState) _programState->setTexture(_locTexture, 0, nullptr);
+		_texture = nullptr;
+	}
+
+	void TwoColorTrianglesCommand::generateMaterialID() {
+		// do not batch if using custom uniforms (since we cannot batch) it
+
+		struct
+		{
+			void *texture;
+			void *prog;
+			backend::BlendFactor src;
+			backend::BlendFactor dst;
+		} hashMe;
+
+		// NOTE: Initialize hashMe struct to make the value of padding bytes be filled with zero.
+		// It's important since XXH32 below will also consider the padding bytes which probably
+		// are set to random values by different compilers.
+		memset(&hashMe, 0, sizeof(hashMe));
+
+		hashMe.texture = _texture;
+		hashMe.src = _blendType.src;
+		hashMe.dst = _blendType.dst;
+		hashMe.prog = _prog;
+		_materialID = XXH32((const void *) &hashMe, sizeof(hashMe), 0);
+	}
+
+	void TwoColorTrianglesCommand::draw(Renderer *r) {
+		SkeletonTwoColorBatch::getInstance()->batch(r, this);
+	}
+
+	void TwoColorTrianglesCommand::updateVertexAndIndexBuffer(Renderer *r, V3F_C4B_C4B_T2F *vertices, int verticesSize, uint16_t *indices, int indicesSize) {
+		// The command may be used for another skeleton in every frame. The GPU buffer is only created again if it is too small, the draw range below
+		// decides how much is drawn.
+		if (static_cast<size_t>(verticesSize) > _vertexCapacity)
+			createVertexBuffer(sizeof(V3F_C4B_C4B_T2F), verticesSize, CustomCommand::BufferUsage::DYNAMIC);
+		if (static_cast<size_t>(indicesSize) > _indexCapacity)
+			createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, indicesSize, CustomCommand::BufferUsage::DYNAMIC);
+		setVertexDrawInfo(0, verticesSize);
+		setIndexDrawInfo(0, indicesSize);
+
+		updateVertexBuffer(vertices, sizeof(V3F_C4B_C4B_T2F) * verticesSize);
+		updateIndexBuffer(indices, sizeof(uint16_t) * indicesSize);
+	}
+
+	static SkeletonTwoColorBatch *instance = nullptr;
+
+	SkeletonTwoColorBatch *SkeletonTwoColorBatch::getInstance() {
+		if (!instance) instance = new SkeletonTwoColorBatch();
+		return instance;
+	}
+
+	void SkeletonTwoColorBatch::destroyInstance() {
+		if (instance) {
+			delete instance;
+			instance = nullptr;
+		}
+	}
+
+	SkeletonTwoColorBatch::SkeletonTwoColorBatch() : _vertexBuffer(0), _indexBuffer(0) {
+		reset();
+
+	}
+
+	SkeletonTwoColorBatch::~SkeletonTwoColorBatch() {
+		delete[] _vertexBuffer;
+		delete[] _indexBuffer;
+	}
+
+	void SkeletonTwoColorBatch::update(float delta) {
+		reset();
+	}
+
+	V3F_C4B_C4B_T2F *SkeletonTwoColorBatch::allocateVertices(uint32_t numVertices) {
+		beginFrame();
+		if (_vertices.size() - _numVertices < numVertices) {
+			V3F_C4B_C4B_T2F *oldData = _vertices.data();
+			const size_t oldSize = _vertices.size();
+			_vertices.resize((_vertices.size() + numVertices) * 2 + 1);
+			V3F_C4B_C4B_T2F *newData = _vertices.data();
+			for (size_t i = 0; i < _commands.getUsedCount(); i++) {
+				TwoColorTrianglesCommand *command = &_commands[i];
+				TwoColorTriangles &triangles = (TwoColorTriangles &) command->getTriangles();
+				// The vertices of a command may also be somewhere else, those must not be changed.
+				if (triangles.verts >= oldData && triangles.verts < oldData + oldSize) triangles.verts = newData + (triangles.verts - oldData);
 			}
 		}
+
+		V3F_C4B_C4B_T2F *vertices = _vertices.data() + _numVertices;
+		_numVertices += numVertices;
+		return vertices;
 	}
 
-	unsigned short* indices = _indices.buffer() + _indices.size();
-	_indices.setSize(_indices.size() + numIndices, 0);
-	return indices;
-}
-
-void SkeletonTwoColorBatch::deallocateIndices(uint32_t numIndices) {
-	_indices.setSize(_indices.size() - numIndices, 0);
-}
-
-TwoColorTrianglesCommand* SkeletonTwoColorBatch::addCommand(cocos2d::Renderer* renderer, float globalOrder, cocos2d::Texture2D* texture, cocos2d::BlendFunc blendType, const TwoColorTriangles& triangles, const cocos2d::Mat4& mv, uint32_t flags, backend::ProgramState* programState) {
-	TwoColorTrianglesCommand* command = nextFreeCommand();
-	command->init(globalOrder, texture, blendType, triangles, mv, flags, programState);
-    command->updateVertexAndIndexBuffer(renderer, triangles.verts, triangles.vertCount, triangles.indices, triangles.indexCount);
-	renderer->addCommand(command);
-	return command;
-}
-
-backend::ProgramState* SkeletonTwoColorBatch::createProgramState(const backend::ProgramState& source, cocos2d::Texture2D* texture, const cocos2d::Mat4& mv) {
-    auto programState = source.clone();
-    programState->shareVertexLayout(nullptr); // it belongs to the source as well
-    // What the program does not have is left out.
-    auto layout = programState->getVertexLayout();
-    layout->setAttribute("a_position", programState->getAttributeLocation("a_position"), backend::VertexFormat::FLOAT3, offsetof(V3F_C4B_C4B_T2F, position), false);
-    layout->setAttribute("a_color", programState->getAttributeLocation("a_color"), backend::VertexFormat::UBYTE4, offsetof(V3F_C4B_C4B_T2F, color), true);
-    layout->setAttribute("a_color2", programState->getAttributeLocation("a_color2"), backend::VertexFormat::UBYTE4, offsetof(V3F_C4B_C4B_T2F, color2), true);
-    for (const char* name : {"a_texCoords", "a_texCoord"})
-        layout->setAttribute(name, programState->getAttributeLocation(name), backend::VertexFormat::FLOAT2, offsetof(V3F_C4B_C4B_T2F, texCoords), false);
-    layout->setLayout(sizeof(V3F_C4B_C4B_T2F));
-
-    const auto matrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION) * mv;
-    for (const char* name : {"u_PMatrix", "u_MVPMatrix"})
-    {
-        auto location = programState->getUniformLocation(name);
-        if (location)
-            programState->setUniform(location, matrix.m, sizeof(matrix.m));
-    }
-    programState->setTexture(programState->getUniformLocation("u_texture"), 0, texture->getBackendTexture());
-    return programState;
-}
-
-void SkeletonTwoColorBatch::batch (cocos2d::Renderer *renderer, TwoColorTrianglesCommand* command) {
-	if (_numVerticesBuffer + command->getTriangles().vertCount >= MAX_VERTICES || _numIndicesBuffer + command->getTriangles().indexCount >= MAX_INDICES) {
-		flush(renderer, _lastCommand);
+	void SkeletonTwoColorBatch::deallocateVertices(uint32_t numVertices) {
+		_numVertices -= numVertices;
 	}
 
-	uint32_t materialID = command->getMaterialID();
-	if (_lastCommand && _lastCommand->getMaterialID() != materialID) {
-		flush(renderer, _lastCommand);
-	}
-
-	memcpy(_vertexBuffer + _numVerticesBuffer, command->getTriangles().verts, sizeof(V3F_C4B_C4B_T2F) * command->getTriangles().vertCount);
-	const Mat4& modelView = command->getModelView();
-	for (int i = _numVerticesBuffer; i < _numVerticesBuffer + command->getTriangles().vertCount; i++) {
-		modelView.transformPoint(&_vertexBuffer[i].position);
-	}
-
-	unsigned short vertexOffset = (unsigned short)_numVerticesBuffer;
-	unsigned short* indices = command->getTriangles().indices;
-	for (int i = 0, j = _numIndicesBuffer; i < command->getTriangles().indexCount; i++, j++) {
-		_indexBuffer[j] = indices[i] + vertexOffset;
-	}
-
-	_numVerticesBuffer += command->getTriangles().vertCount;
-	_numIndicesBuffer += command->getTriangles().indexCount;
-
-	if (command->isForceFlush()) {
-		flush(renderer, command);
-	}
-	_lastCommand = command;
-}
-
-void SkeletonTwoColorBatch::flush (cocos2d::Renderer *renderer, TwoColorTrianglesCommand* materialCommand) {
-	if (!materialCommand)
-		return;
-
-    materialCommand->updateVertexAndIndexBuffer(renderer, _vertexBuffer, _numVerticesBuffer, _indexBuffer, _numIndicesBuffer);
-
-    renderer->addCommand(materialCommand);
-
-    _numVerticesBuffer = 0;
-	_numIndicesBuffer = 0;
-	_numBatches++;
-}
-
-void SkeletonTwoColorBatch::reset() {
-	_nextFreeCommand = 0;
-	_numVertices = 0;
-	_indices.setSize(0, 0);
-	_numVerticesBuffer = 0;
-	_numIndicesBuffer = 0;
-	_lastCommand = nullptr;
-	_numBatches = 0;
-}
-
-TwoColorTrianglesCommand* SkeletonTwoColorBatch::nextFreeCommand() {
-	if (_commandsPool.size() <= _nextFreeCommand) {
-		unsigned int newSize = _commandsPool.size() * 2 + 1;
-		for (int i = _commandsPool.size();  i < newSize; i++) {
-			_commandsPool.push_back(new TwoColorTrianglesCommand());
+	unsigned short *SkeletonTwoColorBatch::allocateIndices(uint32_t numIndices) {
+		beginFrame();
+		if (_indices.getCapacity() - _indices.size() < numIndices) {
+			unsigned short *oldData = _indices.buffer();
+			int oldSize = (int)_indices.size();
+			_indices.ensureCapacity(_indices.size() + numIndices);
+			unsigned short *newData = _indices.buffer();
+			for (size_t i = 0; i < _commands.getUsedCount(); i++) {
+				TwoColorTrianglesCommand *command = &_commands[i];
+				TwoColorTriangles &triangles = (TwoColorTriangles &) command->getTriangles();
+				if (triangles.indices >= oldData && triangles.indices < oldData + oldSize) {
+					triangles.indices = newData + (triangles.indices - oldData);
+				}
+			}
 		}
-	}
-	TwoColorTrianglesCommand* command = _commandsPool[_nextFreeCommand++];
-	command->setForceFlush(false);
-	return command;
-}
-}
 
-#endif
+		unsigned short *indices = _indices.buffer() + _indices.size();
+		_indices.setSize(_indices.size() + numIndices, 0);
+		return indices;
+	}
+
+	void SkeletonTwoColorBatch::deallocateIndices(uint32_t numIndices) {
+		_indices.setSize(_indices.size() - numIndices, 0);
+	}
+
+	TwoColorTrianglesCommand *SkeletonTwoColorBatch::addCommand(cocos2d::Renderer *renderer, float globalOrder, cocos2d::Texture2D *texture, backend::ProgramState *programState, cocos2d::BlendFunc blendType, const TwoColorTriangles &triangles, const cocos2d::Mat4 &mv, uint32_t flags) {
+		TwoColorTrianglesCommand *command = nextFreeCommand();
+		command->init(globalOrder, texture, programState, blendType, triangles, mv, flags);
+		command->updateVertexAndIndexBuffer(renderer, triangles.verts, triangles.vertCount, triangles.indices, triangles.indexCount);
+		renderer->addCommand(command);
+		return command;
+	}
+
+	void SkeletonTwoColorBatch::batch(cocos2d::Renderer *renderer, TwoColorTrianglesCommand *command) {
+		if (_numVerticesBuffer + command->getTriangles().vertCount >= MAX_VERTICES || _numIndicesBuffer + command->getTriangles().indexCount >= MAX_INDICES) {
+			flush(renderer, _lastCommand);
+		}
+
+		uint32_t materialID = command->getMaterialID();
+		if (_lastCommand && _lastCommand->getMaterialID() != materialID) {
+			flush(renderer, _lastCommand);
+		}
+
+		memcpy(_vertexBuffer + _numVerticesBuffer, command->getTriangles().verts, sizeof(V3F_C4B_C4B_T2F) * command->getTriangles().vertCount);
+		const Mat4 &modelView = command->getModelView();
+		for (int i = _numVerticesBuffer; i < _numVerticesBuffer + command->getTriangles().vertCount; i++) {
+			modelView.transformPoint(&_vertexBuffer[i].position);
+		}
+
+		unsigned short vertexOffset = (unsigned short) _numVerticesBuffer;
+		unsigned short *indices = command->getTriangles().indices;
+		for (int i = 0, j = _numIndicesBuffer; i < command->getTriangles().indexCount; i++, j++) {
+			_indexBuffer[j] = indices[i] + vertexOffset;
+		}
+
+		_numVerticesBuffer += command->getTriangles().vertCount;
+		_numIndicesBuffer += command->getTriangles().indexCount;
+
+		if (command->isForceFlush()) {
+			flush(renderer, command);
+		}
+		_lastCommand = command;
+	}
+
+	void SkeletonTwoColorBatch::flush(cocos2d::Renderer *renderer, TwoColorTrianglesCommand *materialCommand) {
+		if (!materialCommand)
+			return;
+
+		materialCommand->updateVertexAndIndexBuffer(renderer, _vertexBuffer, _numVerticesBuffer, _indexBuffer, _numIndicesBuffer);
+
+		renderer->addCommand(materialCommand);
+
+		_numVerticesBuffer = 0;
+		_numIndicesBuffer = 0;
+		_numBatches++;
+	}
+
+	void SkeletonTwoColorBatch::beginFrame() {
+		if (isNewFrame()) reset();
+	}
+
+	void SkeletonTwoColorBatch::onEngineReset() {
+		releaseIdle();
+		__twoColorProgramState.reset();
+	}
+
+	void SkeletonTwoColorBatch::releaseIdle() {
+		_commands.clear();
+		_lastCommand = nullptr;
+		_numVertices = 0;
+		_vertices = std::vector<V3F_C4B_C4B_T2F>();
+		_indices.clear();
+	}
+
+	void SkeletonTwoColorBatch::reset() {
+		_commands.recycle();
+		_numVertices = 0;
+		_indices.setSize(0, 0);
+		_numVerticesBuffer = 0;
+		_numIndicesBuffer = 0;
+		_lastCommand = nullptr;
+		_numBatches = 0;
+	}
+
+	TwoColorTrianglesCommand *SkeletonTwoColorBatch::nextFreeCommand() {
+		beginFrame();
+		TwoColorTrianglesCommand *command = &_commands.next([] { return new TwoColorTrianglesCommand(); });
+		command->setForceFlush(false);
+		return command;
+	}
+}// namespace spine
+

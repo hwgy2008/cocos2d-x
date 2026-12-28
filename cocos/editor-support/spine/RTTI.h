@@ -41,7 +41,10 @@ public:
 
 	const char *getClassName() const;
 
-	bool isExactly(const RTTI &rtti) const;
+	// Every class has one RTTI object, so the address tells them apart. AnimationState asks this for every timeline in every frame.
+	bool isExactly(const RTTI &rtti) const {
+		return this == &rtti;
+	}
 
 	bool instanceOf(const RTTI &rtti) const;
 

@@ -46,10 +46,6 @@ const char *RTTI::getClassName() const {
 	return _className;
 }
 
-bool RTTI::isExactly(const RTTI &rtti) const {
-	return !strcmp(this->_className, rtti._className);
-}
-
 bool RTTI::instanceOf(const RTTI &rtti) const {
 	const RTTI *pCompare = this;
 	while (pCompare) {

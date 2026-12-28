@@ -1119,6 +1119,20 @@ std::string spineNodesCanHaveAShader()
         check(plain, "without it again");
         show(nullptr);
     }
+
+    // Nodes with one and with two colors can use the same state, although their vertices are different.
+    const auto expected = pictureOf(create(false, false, red, red));
+    auto root = create(false, true, red, red);
+    auto upper = dynamic_cast<spine::SkeletonRenderer*>(root->getChildByTag(0));
+    upper->setTwoColorTint(true);
+    upper->setProgramState(root->getChildByTag(1)->getProgramState());
+    show(root);
+    GoldenRunner::runFrames(2);
+    const auto difference = compare(takePicture(), expected, "spineNodesCanHaveAShader_shared", 2);
+    if (!difference.empty())
+        result += "one state for both: " + difference + "; ";
+    show(nullptr);
+
     program->release();
     return result;
 }

@@ -76,8 +76,6 @@ void Cocos2dAtlasAttachmentLoader::configureAttachment(Attachment* attachment) {
 	}
 }
 
-#if COCOS2D_VERSION >= 0x0040000
-
 backend::SamplerAddressMode wrap (TextureWrap wrap) {
 	return wrap ==  TextureWrap_ClampToEdge ? backend::SamplerAddressMode::CLAMP_TO_EDGE : backend::SamplerAddressMode::REPEAT;
 }
@@ -104,36 +102,6 @@ backend::SamplerFilter filter (TextureFilter filter) {
 	return backend::SamplerFilter::LINEAR;
 }
 
-#else
-
-GLuint wrap (TextureWrap wrap) {
-	return wrap ==  TextureWrap_ClampToEdge ? GL_CLAMP_TO_EDGE : GL_REPEAT;
-}
-
-GLuint filter (TextureFilter filter) {
-	switch (filter) {
-	case TextureFilter_Unknown:
-		break;
-	case TextureFilter_Nearest:
-		return GL_NEAREST;
-	case TextureFilter_Linear:
-		return GL_LINEAR;
-	case TextureFilter_MipMap:
-		return GL_LINEAR_MIPMAP_LINEAR;
-	case TextureFilter_MipMapNearestNearest:
-		return GL_NEAREST_MIPMAP_NEAREST;
-	case TextureFilter_MipMapLinearNearest:
-		return GL_LINEAR_MIPMAP_NEAREST;
-	case TextureFilter_MipMapNearestLinear:
-		return GL_NEAREST_MIPMAP_LINEAR;
-	case TextureFilter_MipMapLinearLinear:
-		return GL_LINEAR_MIPMAP_LINEAR;
-	}
-	return GL_LINEAR;
-}
-
-#endif
-
 Cocos2dTextureLoader::Cocos2dTextureLoader() : TextureLoader() { }
 Cocos2dTextureLoader::~Cocos2dTextureLoader() { }
 
@@ -142,11 +110,7 @@ void Cocos2dTextureLoader::load(AtlasPage& page, const spine::String& path) {
 	CCASSERT(texture != nullptr, "Invalid image");
 	if (texture) {
 		texture->retain();
-#if COCOS2D_VERSION >= 0x0040000
 		Texture2D::TexParams textureParams(filter(page.minFilter), filter(page.magFilter), wrap(page.uWrap), wrap(page.vWrap));
-#else
-		Texture2D::TexParams textureParams = {filter(page.minFilter), filter(page.magFilter), wrap(page.uWrap), wrap(page.vWrap)};
-#endif
 		texture->setTexParameters(textureParams);
 
 		page.setRendererObject(texture);
@@ -161,7 +125,6 @@ void Cocos2dTextureLoader::unload(void* texture) {
 	}
 }
 
-
 Cocos2dExtension::Cocos2dExtension() : DefaultSpineExtension() { }
 
 Cocos2dExtension::~Cocos2dExtension() { }
@@ -171,17 +134,10 @@ char *Cocos2dExtension::_readFile(const spine::String &path, int *length) {
 	if (data.isNull()) return nullptr;
 
 	// avoid buffer overflow (int is shorter than ssize_t in certain platforms)
-#if COCOS2D_VERSION >= 0x00031200
 	ssize_t tmpLen;
 	char *ret = (char*)data.takeBuffer(&tmpLen);
 	*length = static_cast<int>(tmpLen);
 	return ret;
-#else
-	*length = static_cast<int>(data.getSize());
-	char* bytes = MALLOC(char, *length);
-	memcpy(bytes, data.getBytes(), *length);
-	return bytes;
-#endif
 }
 
 SpineExtension *spine::getDefaultExtension () {
