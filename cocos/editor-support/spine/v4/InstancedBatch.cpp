@@ -4,6 +4,7 @@
 
 #include "renderer/backend/Device.h"
 #include "renderer/backend/DeviceInfo.h"
+#include "renderer/ccShaders.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -25,6 +26,7 @@ namespace spine {
 		const size_t MESH_BYTES = 256 * 1024;
 		const int MIN_INSTANCES = 4;
 		const int INSTANCE_VECTORS = 7;
+		// Has to be a power of two: the shader multiplies by its reciprocal to get the row, only then is nothing rounded.
 		const int TEXTURE_WIDTH = 1024;
 
 		struct Vertex {
@@ -57,22 +59,24 @@ attribute vec2 a_texCoord;
 attribute vec3 a_indices;
 
 #ifdef GL_ES
-uniform highp sampler2D u_frames;
-varying lowp vec4 v_color;
-varying mediump vec2 v_texCoord;
+uniform highp sampler2D u_frames; // samplers are lowp by default, but the texture holds positions
 #else
 uniform sampler2D u_frames;
+#endif
 varying vec4 v_color;
 varying vec2 v_texCoord;
-#endif
 uniform mat4 u_MVPMatrix;
 uniform vec4 u_instances[MAX_INSTANCES * INSTANCE_VECTORS];
+// Width, height and their reciprocals
 uniform vec4 u_frameSize;
 
+// A number of which the fraction is cut off must not come from a division or mix: a difference in the last bit becomes a difference of one.
+// A GPU may be off by 2.5 units in the last place when dividing, and mix may be computed as a * (1 - t) + b * t, which is inexact even if
+// both ends are the same. Multiplications, additions and subtractions are rounded as on the CPU.
 vec4 readBytes(float index)
 {
-	float row = floor((index + 0.5) / u_frameSize.x);
-	vec2 position = vec2((index - row * u_frameSize.x + 0.5) / u_frameSize.x, (row + 0.5) / u_frameSize.y);
+	float row = floor(index * u_frameSize.z);
+	vec2 position = vec2((index - row * u_frameSize.x + 0.5) * u_frameSize.z, (row + 0.5) * u_frameSize.w);
 	return floor(texture2DLod(u_frames, position, 0.0) * 255.0 + 0.5);
 }
 
@@ -83,45 +87,39 @@ vec2 readPair(float index)
 	return bytes.xz + bytes.yw * 256.0;
 }
 
-vec2 readPosition(float index, vec4 bounds)
-{
-	return bounds.xy + readPair(index) / 65535.0 * bounds.zw;
-}
-
-// In units of 1/255
 vec4 readColor(float index)
 {
-	return vec4(readPair(index), readPair(index + 1.0)) / 257.0;
+	return vec4(readPair(index), readPair(index + 1.0));
 }
 
+// Every step is the same as in CachedAnimation::draw, only then does the picture of both modes just differ in the last bit of the coordinates.
 void main()
 {
+	// 1 / 255
+	const float BYTE = 0.00392156862745098;
 	int base = int(a_indices.z + 0.5) * INSTANCE_VECTORS;
 	vec4 rowX = u_instances[base];
 	vec4 rowY = u_instances[base + 1];
 	vec4 rowZ = u_instances[base + 2];
 	vec4 starts = u_instances[base + 3];
+	vec4 scale = u_instances[base + 4];
 	float ratio = rowX.w;
 
-	vec2 local = mix(readPosition(starts.x + a_indices.x, u_instances[base + 4]), readPosition(starts.y + a_indices.x, u_instances[base + 5]), ratio);
+	vec2 local = u_instances[base + 5].xy + readPair(starts.x + a_indices.x) * scale.xy + readPair(starts.y + a_indices.x) * scale.zw;
 	vec3 position = vec3(local, 1.0);
 	gl_Position = u_MVPMatrix * vec4(dot(rowX.xyz, position), dot(rowY.xyz, position), dot(rowZ.xyz, position), 1.0);
 
-	// The same steps as in CachedAnimation::draw including the fraction that is cut off, so both modes have the same colors.
-	vec4 color = mix(readColor(starts.z + a_indices.y), readColor(starts.w + a_indices.y), ratio) * u_instances[base + 6];
-	color.rgb *= color.a > 0.0 ? mix(1.0, color.a / 255.0, rowY.w) : 0.0;
-	v_color = floor(color) / 255.0;
+	vec4 first = readColor(starts.z + a_indices.y);
+	vec4 color = (first + (readColor(starts.w + a_indices.y) - first) * ratio) * u_instances[base + 6];
+	if (color.a <= 0.0) color.rgb = vec3(0.0);
+	else if (rowY.w > 0.5) color.rgb *= color.a * BYTE;
+	v_color = floor(color) * BYTE;
 	v_texCoord = a_texCoord;
 }
 )";
 
-		const char *FRAGMENT_SHADER = R"(
-#ifdef GL_ES
-precision mediump float;
-varying lowp vec4 v_color;
-#else
+		const char *FRAGMENT_SHADER = CC_FRAGMENT_PRECISION R"(
 varying vec4 v_color;
-#endif
 varying vec2 v_texCoord;
 uniform sampler2D u_texture;
 
@@ -181,7 +179,8 @@ void main()
 			_count = 0;
 			const Mat4 &projection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
 			_state->setUniform(_locationMatrix, projection.m, sizeof(projection.m));
-			const float size[4] = {static_cast<float>(TEXTURE_WIDTH), static_cast<float>(frames->texture.getHeight()), 0, 0};
+			const float width = static_cast<float>(TEXTURE_WIDTH), height = static_cast<float>(frames->texture.getHeight());
+			const float size[4] = {width, height, 1 / width, 1 / height};
 			_state->setUniform(_locationFrameSize, size, sizeof(size));
 			_state->setTexture(_locationTexture, 0, texture->getBackendTexture());
 			_state->setTexture(_locationFrames, 1, frames->texture.get());
@@ -199,14 +198,16 @@ void main()
 		void append(const Cached::Moment &moment, const playback::DrawInput &input, const Mat4 &transform) {
 			const float *m = transform.m;
 			const Cached::Frame &a = *moment.a, &b = *moment.b;
+			const Cached::Moment::Scale scale = moment.getScale();
+			const float unit = Cached::getColorUnit();
 			const float values[INSTANCE_VECTORS][4] = {
 					{m[0], m[4], m[12], moment.ratio},
 					{m[1], m[5], m[13], input.premultipliedAlpha ? 1.f : 0.f},
 					{m[2], m[6], m[14], 0},
 					{a.firstPosition / 2.f, b.firstPosition / 2.f, _frames->firstColor + a.firstColor / 2.f, _frames->firstColor + b.firstColor / 2.f},
-					{a.bounds.minX, a.bounds.minY, a.bounds.maxX - a.bounds.minX, a.bounds.maxY - a.bounds.minY},
-					{b.bounds.minX, b.bounds.minY, b.bounds.maxX - b.bounds.minX, b.bounds.maxY - b.bounds.minY},
-					{input.tint.r, input.tint.g, input.tint.b, input.tint.a}};
+					{scale.scaleXA, scale.scaleYA, scale.scaleXB, scale.scaleYB},
+					{scale.baseX, scale.baseY, 0, 0},
+					{input.tint.r * unit, input.tint.g * unit, input.tint.b * unit, input.tint.a * unit}};
 			memcpy(_instances[_count], values, sizeof(values));
 			_count++;
 			_state->setUniform(_locationInstances, _instances, _count * sizeof(values));
@@ -232,9 +233,9 @@ void main()
 	};
 
 	InstancedBatch::InstancedBatch() {
-		// OpenGL ES 2.0 allows devices not to support textures in the vertex shader, since 3.0 all do. The engine has no query for that.
-		const char *version = backend::Device::getInstance()->getDeviceInfo()->getVersion();
-		_isSupported = !version || !std::strstr(version, "OpenGL ES 2.");
+		// OpenGL ES 2.0 allows devices not to support textures in the vertex shader, since 3.0 all do. Other backends always have them.
+		const int version = backend::Device::getInstance()->getDeviceInfo()->getGLESVersion();
+		_isSupported = !version || version >= 30;
 	}
 
 	InstancedBatch::~InstancedBatch() {

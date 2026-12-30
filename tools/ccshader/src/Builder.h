@@ -6,7 +6,7 @@
 namespace ccshader {
 
 /** Change it whenever the generated code changes, so old results and an old ccshader are not used again. */
-constexpr const char* GENERATOR_VERSION = "3";
+constexpr const char* GENERATOR_VERSION = "5";
 
 struct BuildOptions
 {

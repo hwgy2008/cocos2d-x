@@ -154,10 +154,11 @@ bool AppDelegate::applicationDidFinishLaunching()
     }
     if (GoldenRunner::isRequested())
     {
-        GoldenRunner::run();
 #if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
-        _exit(0); // the Java side still runs, so static objects must not be destroyed
+        GoldenRunner::runWhenVisible();
+        return true;
 #else
+        GoldenRunner::run();
         if (GoldenRunner::option("CC_GOLDEN_EXIT", "") == "end")
         {
             director->end(); // As when the window is closed: everything is destroyed in order.

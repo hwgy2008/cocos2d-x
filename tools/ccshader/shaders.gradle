@@ -5,6 +5,8 @@
 //
 // It uses the built tool in prebuilt/, or the one the environment variable CCSHADER names. Without any the game has no
 // shaders for Vulkan. It then still runs, because OpenGL ES compiles them on the device.
+//
+// PROP_SHADER_PRECISION in gradle.properties chooses the precision of the shaders of the engine, see cocos/renderer/ccShaders.h.
 
 import org.gradle.internal.os.OperatingSystem
 
@@ -13,12 +15,16 @@ def system = OperatingSystem.current()
 def name = system.isWindows() ? "windows-x86_64/ccshader.exe" : system.isMacOsX() ? "darwin-x86_64/ccshader" : "linux-x86_64/ccshader"
 def tool = System.getenv("CCSHADER") ? file(System.getenv("CCSHADER")) : new File(toolFolder, "prebuilt/${name}")
 def shaderAssets = file("${buildDir}/generated/shaders")
+def precision = (findProperty("PROP_SHADER_PRECISION") ?: "highp").toString().trim()
+
+// The engine finds its shaders by their text, so its C++ code has to be built with the same precision.
+android.defaultConfig.externalNativeBuild.cmake.arguments "-DCC_SHADER_PRECISION=" + precision
 
 if (tool.exists()) {
     android.sourceSets.main.assets.srcDir shaderAssets
     tasks.register("buildVulkanShaders", Exec) {
         doFirst { shaderAssets.mkdirs() }
-        commandLine([tool.path, "build", "--platform", "android-vulkan",
+        commandLine([tool.path, "build", "--platform", "android-vulkan", "--precision", precision,
             "--engine", new File(toolFolder, "../../cocos/renderer/shaders/programs.txt").canonicalPath,
             "--cache", file("${buildDir}/ccshader-cache").path,
             "--out", new File(shaderAssets, "shaders-android-vulkan.ccsl").path] + shaderFolders.collect { file(it).path })

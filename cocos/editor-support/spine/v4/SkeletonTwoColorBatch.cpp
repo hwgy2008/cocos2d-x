@@ -56,16 +56,9 @@ namespace {
 			attribute vec4 a_color2;
 			attribute vec2 a_texCoords;
 
-    \n #ifdef GL_ES\n
-					varying lowp vec4 v_light;
-			varying lowp vec4 v_dark;
-			varying highp vec2 v_texCoord;
-    \n #else \n
-					varying vec4 v_light;
+			varying vec4 v_light;
 			varying vec4 v_dark;
 			varying vec2 v_texCoord;
-
-    \n #endif \n
 
 			void main() {
 				v_light = a_color;
@@ -74,20 +67,9 @@ namespace {
 				gl_Position = u_PMatrix * a_position;
 			});
 
-	// Desktop OpenGL does not know precision qualifiers like highp, so they can only be in the part for GL_ES.
-	// Fragment shaders of OpenGL ES 2.0 may not support highp, mediump is used then.
-	const char *TWO_COLOR_TINT_FRAGMENT_SHADER = STRINGIFY(
-        \n #ifdef GL_ES\n
-					precision mediump float;
-    \n #ifdef GL_FRAGMENT_PRECISION_HIGH\n
-					varying highp vec2 v_texCoord;
-    \n #else \n
-					varying mediump vec2 v_texCoord;
-    \n #endif \n
-    \n #else \n
-					varying vec2 v_texCoord;
-    \n #endif \n
-							uniform sampler2D u_texture;
+	const char *TWO_COLOR_TINT_FRAGMENT_SHADER = CC_FRAGMENT_PRECISION STRINGIFY(
+			varying vec2 v_texCoord;
+			uniform sampler2D u_texture;
 			varying vec4 v_light;
 			varying vec4 v_dark;
 

@@ -124,7 +124,9 @@ class AndroidDevice:
             config["CC_GOLDEN_FRAMES"] = self.args.frames
         config.update(item.split("=", 1) for item in self.args.env)
         self.shell(f"am force-stop {self.args.package}")
-        self.app("cat > files/golden.cfg", input="".join(f"{k}={v}\n" for k, v in config.items()).encode())
+        # Some devices never see the end of the input, so the number of bytes to read is given.
+        text = "".join(f"{k}={v}\n" for k, v in config.items()).encode()
+        self.app(f"head -c {len(text)} > files/golden.cfg", input=text)
         self.shell(f"am start -n {self.args.package}/{self.args.activity}")
 
     def lines(self):

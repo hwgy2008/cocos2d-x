@@ -30,9 +30,11 @@
 #include "renderer/backend/vulkan/VKContext.h"
 #endif
 
+#include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <cstdio>
 #include <cstring>
 #include <jni.h>
 
@@ -218,6 +220,43 @@ void WindowSurface::reportStrayCalls()
              "RenderThreadMode::SINGLE_THREADED in AppDelegate::initGLContextAttrs.");
 }
 
+std::vector<EGLint> WindowSurface::getContextAttributes(int clientVersion, int attempt)
+{
+    static const EGLint VERSIONS[][2] = {{3, 2}, {3, 1}, {3, 0}, {2, 0}};
+    // Before EGL 1.5 only the major version can be asked for, unless there is an extension. Anything else is an error then.
+    const auto display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    const auto version = eglQueryString(display, EGL_VERSION), extensions = eglQueryString(display, EGL_EXTENSIONS);
+    int major = 0, minor = 0;
+    const bool isKnown = version && sscanf(version, "%d.%d", &major, &minor) == 2;
+    const bool hasMinorVersion = (isKnown && (major > 1 || minor >= 5)) || (extensions && strstr(extensions, "EGL_KHR_create_context"));
+    for (const auto& item : VERSIONS)
+    {
+        if ((clientVersion && item[0] != clientVersion) || (item[1] && !hasMinorVersion) || attempt-- > 0)
+            continue;
+        if (item[1])
+            return {EGL_CONTEXT_CLIENT_VERSION, item[0], EGL_CONTEXT_MINOR_VERSION_KHR, item[1], EGL_NONE};
+        return {EGL_CONTEXT_CLIENT_VERSION, item[0], EGL_NONE};
+    }
+    return {};
+}
+
+EGLContext WindowSurface::createContext(EGLDisplay display, EGLConfig config, int clientVersion, std::vector<EGLint>& attributes)
+{
+    if (!attributes.empty())
+        return eglCreateContext(display, config, EGL_NO_CONTEXT, attributes.data());
+    for (int attempt = 0;; ++attempt)
+    {
+        auto candidate = getContextAttributes(clientVersion, attempt);
+        if (candidate.empty())
+            return EGL_NO_CONTEXT;
+        const auto context = eglCreateContext(display, config, EGL_NO_CONTEXT, candidate.data());
+        if (context == EGL_NO_CONTEXT)
+            continue;
+        attributes = std::move(candidate);
+        return context;
+    }
+}
+
 bool WindowSurface::createContext()
 {
     _display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -235,8 +274,7 @@ bool WindowSurface::createContext()
         return false;
     }
 
-    const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, _clientVersion, EGL_NONE};
-    _context = eglCreateContext(_display, _config, EGL_NO_CONTEXT, contextAttributes);
+    _context = createContext(_display, _config, _clientVersion, _contextAttributes);
     if (_context == EGL_NO_CONTEXT)
     {
         LOGE("eglCreateContext failed: %#x", eglGetError());
@@ -259,14 +297,20 @@ bool WindowSurface::runWithTemporaryContext(const std::function<void()>& work)
 {
     const auto display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     const EGLint configAttributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
-    const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
     const EGLint surfaceAttributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
     EGLConfig config = nullptr;
     EGLint count = 0;
     if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr) || !eglChooseConfig(display, configAttributes, &config, 1, &count) || count == 0)
         return false;
 
-    const auto context = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttributes);
+    // The same version as the real one, because it decides how shaders are compiled. The config is another one, so it may not work with that.
+    auto attributes = getInstance()._contextAttributes;
+    auto context = createContext(display, config, getInstance()._clientVersion, attributes);
+    if (context == EGL_NO_CONTEXT && !attributes.empty())
+    {
+        attributes.clear();
+        context = createContext(display, config, getInstance()._clientVersion, attributes);
+    }
     const auto surface = eglCreatePbufferSurface(display, config, surfaceAttributes);
     const bool isUsable = context != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE && eglMakeCurrent(display, surface, surface, context);
     if (isUsable)
@@ -404,6 +448,17 @@ extern "C"
 JNIEXPORT jboolean JNICALL Java_org_cocos2dx_lib_Cocos2dxGLSurfaceView_nativeUsesRenderThread(JNIEnv*, jclass)
 {
     return cocos2d::WindowSurface::getInstance().wantsWindow();
+}
+
+JNIEXPORT jintArray JNICALL Java_org_cocos2dx_lib_Cocos2dxGLSurfaceView_nativeGetContextAttributes(JNIEnv* env, jclass, jint clientVersion, jint attempt)
+{
+    const auto attributes = cocos2d::WindowSurface::getContextAttributes(clientVersion, attempt);
+    if (attributes.empty())
+        return nullptr;
+    const auto result = env->NewIntArray(static_cast<jsize>(attributes.size()));
+    if (result)
+        env->SetIntArrayRegion(result, 0, static_cast<jsize>(attributes.size()), attributes.data());
+    return result;
 }
 
 JNIEXPORT void JNICALL Java_org_cocos2dx_lib_Cocos2dxGLSurfaceView_nativeSetWindow(JNIEnv* env, jclass, jobject surface, jint owner, jint configId, jint clientVersion)

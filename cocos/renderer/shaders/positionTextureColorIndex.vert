@@ -31,15 +31,9 @@ attribute float a_textureIndex;
 
 uniform mat4 u_MVPMatrix;
 
-#ifdef GL_ES
-varying lowp vec4 v_fragmentColor;
-varying mediump vec2 v_texCoord;
-varying mediump float v_textureIndex;
-#else
 varying vec4 v_fragmentColor;
 varying vec2 v_texCoord;
 varying float v_textureIndex;
-#endif
 
 void main()
 {

@@ -15,15 +15,17 @@ namespace {
 const char* const USAGE =
     "ccshader turns the shaders of a game into one file per platform. The build of the game runs it.\n"
     "\n"
-    "  ccshader build --platform <name> --engine <programs.txt> --out <file> [--cache <folder>] [<resource folder>...]\n"
+    "  ccshader build --platform <name> --engine <programs.txt> --out <file> [--precision <name>] [--cache <folder>] [<resource folder>...]\n"
     "                                  without a resource folder it builds the programs of the engine\n"
     "                                  a file named .inl becomes bytes for a C++ array\n"
+    "                                  the precision is what the engine is built with, see cocos/renderer/ccShaders.h\n"
     "  ccshader list <file>            what a package contains\n"
     "  ccshader show <file> <program>  the generated text of a program\n"
     "\n"
     "  ccshader --version              changes whenever the result can change\n"
     "\n"
     "platforms: windows windows-vulkan linux android android-vulkan ios mac\n"
+    "precisions: highp mediump; highp if there is none\n"
     "result: 0 done, 1 a shader is wrong, 2 the command is wrong\n";
 
 fs::path toPath(const std::string& text)
@@ -51,6 +53,7 @@ std::string toCode(const std::string& data)
 int build(const std::vector<std::string>& arguments)
 {
     BuildOptions options;
+    std::string precision = precisionNames().front();
     fs::path list, output;
     std::vector<fs::path> folders;
     for (std::size_t i = 0; i < arguments.size(); ++i)
@@ -69,6 +72,8 @@ int build(const std::vector<std::string>& arguments)
             list = fs::absolute(toPath(arguments[i])).lexically_normal();
         else if (argument == "--out")
             output = toPath(arguments[i]);
+        else if (argument == "--precision")
+            precision = arguments[i];
         else if (argument == "--cache")
             options.cache = toPath(arguments[i]);
         else
@@ -76,6 +81,8 @@ int build(const std::vector<std::string>& arguments)
     }
     if (std::find(platformNames().begin(), platformNames().end(), options.platform) == platformNames().end())
         return fail("unknown platform '" + options.platform + "'");
+    if (std::find(precisionNames().begin(), precisionNames().end(), precision) == precisionNames().end())
+        return fail("unknown precision '" + precision + "'");
     if (output.empty() || list.empty())
         return fail("--out and --engine are needed");
 
@@ -83,7 +90,7 @@ int build(const std::vector<std::string>& arguments)
     BuildStatistics statistics;
     EngineShaders engine;
     std::vector<Job> jobs;
-    if (engine.load(list, diagnostics))
+    if (engine.load(list, precision, diagnostics))
     {
         jobs = folders.empty() ? engine.jobs({}, false) : findJobs(folders, engine, diagnostics);
         // The engine contains its programs for the usual number of lights only.

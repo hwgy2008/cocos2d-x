@@ -39,6 +39,7 @@ import android.view.inputmethod.InputMethodManager;
 
 import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLContext;
 import javax.microedition.khronos.egl.EGLDisplay;
 import javax.microedition.khronos.egl.EGLSurface;
 
@@ -74,7 +75,8 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
     private boolean mIsRenderThreadDecided = false;
     private boolean mHasCustomEGL = false;
     private boolean mHasConfigChooser = false;
-    private int mContextClientVersion = 2;
+    private int mContextClientVersion = 0; // The newest one the device has.
+    private static int[] sContextAttributes = null; // What the first context was created with. Only kept in memory, the next start of the app tries again.
     private int mWindowConfigId = 0;
     private static int sLastWindowOwner = 0;
     private final int mWindowOwner = ++sLastWindowOwner; // Names this view, always on the UI thread.
@@ -112,7 +114,8 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
     }
 
     protected void initView() {
-        this.setEGLContextClientVersion(2);
+        super.setEGLContextClientVersion(2); // Only for the config chooser of GLSurfaceView: every config for a newer version has this one, too.
+        super.setEGLContextFactory(new ContextFactory());
         super.setEGLWindowSurfaceFactory(new WindowSurfaceFactory());
         this.setFocusableInTouchMode(true);
 
@@ -185,6 +188,9 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
         super.setEGLConfigChooser(new WindowConfigChooser(configChooser));
     }
 
+    /**
+     * Only accepts this major version of OpenGL ES. Without it the engine uses the newest version the device has, from 3.2 down to 2.0.
+     */
     @Override
     public void setEGLContextClientVersion(final int version) {
         mContextClientVersion = version;
@@ -531,6 +537,8 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
     }
 
     private static native boolean nativeUsesRenderThread();
+    /** Returns null if there is nothing left to try. */
+    private static native int[] nativeGetContextAttributes(final int clientVersion, final int attempt);
     private static native void nativeSetWindow(final Surface surface, final int owner, final int configId, final int clientVersion);
     private static native void nativeRemoveWindow(final int owner);
 
@@ -565,6 +573,35 @@ public class Cocos2dxGLSurfaceView extends GLSurfaceView {
             }
             mWindowConfigId = value[0];
             return placeholder[0];
+        }
+    }
+
+    /** Creates a context of the newest version there is. WindowSurface decides what that is, because it does the same for the render thread. */
+    private class ContextFactory implements EGLContextFactory {
+        @Override
+        public EGLContext createContext(final EGL10 egl, final EGLDisplay display, final EGLConfig config) {
+            if (sContextAttributes != null) {
+                // The engine has decided by the version of the first context what to use, so a later one must not have an older version.
+                return egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, sContextAttributes);
+            }
+            for (int attempt = 0; ; ++attempt) {
+                final int[] attributes = nativeGetContextAttributes(mContextClientVersion, attempt);
+                if (attributes == null) {
+                    return EGL10.EGL_NO_CONTEXT; // GLSurfaceView reports it.
+                }
+                final EGLContext context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, attributes);
+                if (context != null && context != EGL10.EGL_NO_CONTEXT) {
+                    sContextAttributes = attributes;
+                    return context;
+                }
+            }
+        }
+
+        @Override
+        public void destroyContext(final EGL10 egl, final EGLDisplay display, final EGLContext context) {
+            if (!egl.eglDestroyContext(display, context)) {
+                throw new RuntimeException("eglDestroyContext failed: " + egl.eglGetError()); // as GLSurfaceView does
+            }
         }
     }
 

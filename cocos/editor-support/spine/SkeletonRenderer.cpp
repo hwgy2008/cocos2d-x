@@ -590,7 +590,7 @@ namespace spine {
 		_result.isWorldFromPose = request.updateWorld;
 		if (_result.content.slotWithoutRegion && !_hasReportedMissingRegion) {
 			_hasReportedMissingRegion = true;
-			CCLOGERROR("[spine] Error(NoRegion): slot %s is not drawn, because its attachment %s has no image", _result.content.slotWithoutRegion->getData().getName().buffer(), const_cast<Slot *>(_result.content.slotWithoutRegion)->getAttachment()->getName().buffer());
+			CCLOGERROR("[spine] Error(NoRegion): slot %s is not drawn, because its attachment %s has no image", const_cast<Slot *>(_result.content.slotWithoutRegion)->getData().getName().buffer(), const_cast<Slot *>(_result.content.slotWithoutRegion)->getAttachment()->getName().buffer());
 		}
 	}
 

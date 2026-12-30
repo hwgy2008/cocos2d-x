@@ -22,10 +22,7 @@
  THE SOFTWARE.
  ****************************************************************************/
 
-const char* position_frag = R"(
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* position_frag = CC_FRAGMENT_PRECISION R"(
 
 void main()
 {

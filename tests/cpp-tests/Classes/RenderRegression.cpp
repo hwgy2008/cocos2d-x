@@ -123,18 +123,20 @@ std::string compare(const Picture& actual, const Picture& expected, const std::s
 {
     if (actual == expected)
         return "";
-    int different = 0;
+    int different = 0, most = 0;
     if (actual.pixels.size() == expected.pixels.size())
         for (size_t i = 0; i < actual.pixels.size(); i += 4)
         {
-            const auto differs = [&](int channel) { return std::abs(actual.pixels[i + channel] - expected.pixels[i + channel]) > tolerance; };
-            different += differs(0) || differs(1) || differs(2);
+            const auto difference = [&](int channel) { return std::abs(actual.pixels[i + channel] - expected.pixels[i + channel]); };
+            const int largest = std::max({difference(0), difference(1), difference(2)});
+            most = std::max(most, largest);
+            different += largest > tolerance;
         }
     if (different == 0 && actual.pixels.size() == expected.pixels.size())
         return "";
     savePicture(actual, name + "_actual");
     savePicture(expected, name + "_expected");
-    return std::to_string(different) + " pixels differ";
+    return std::to_string(different) + " pixels differ by up to " + std::to_string(most);
 }
 
 std::vector<unsigned char> bytesOf(Image* image)
@@ -378,6 +380,8 @@ std::vector<Subject> subjects()
     })});
     list.push_back({"SpriteInBatchNode", [] {
         auto batch = SpriteBatchNode::create("Images/grossini_dance_atlas.png");
+        batch->setContentSize(Size(center() * 2)); // so that the middle of the screen is the same for the sprite
+        batch->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
         batch->addChild(Sprite::createWithTexture(batch->getTexture(), Rect(0, 0, 85, 121)));
         return batch;
     }, onChild(join(nodeProperties(), {
@@ -729,7 +733,8 @@ std::string labelUsesOnlyALaterPage()
     filler->release();
     if (expected.isBlank())
         return "the reference is blank";
-    return pages < 2 ? "the text did not reach a second page" : compare(actual, expected, "labelUsesOnlyALaterPage");
+    // The letters are elsewhere in the texture now, so a GPU may round what lies between two texels the other way.
+    return pages < 2 ? "the text did not reach a second page" : compare(actual, expected, "labelUsesOnlyALaterPage", 1);
 }
 
 std::string labelGrowsToMorePages()
@@ -1641,6 +1646,9 @@ std::string directorCanRestart()
 {
     auto director = Director::getInstance();
     const auto searchPaths = FileUtils::getInstance()->getSearchPaths();
+    // A restart empties the font atlases, so the first picture has to start with empty ones, too. Otherwise glyphs of earlier tests are in front,
+    // the glyphs of this one are elsewhere in the atlas, and a filtered edge of a letter may be rounded to the next color.
+    FontAtlasCache::purgeCachedData();
     show(showcase());
     GoldenRunner::runFrames(2);
     const auto before = takePicture();
@@ -2155,19 +2163,20 @@ std::string batchesShowWhatIsWrittenDirectly()
         }
         return batch;
     };
+    const int changed = 207; // in the middle, wide screens do not show the top and the bottom
     const auto paint = [](V3F_C4B_T2F_Quad& quad) { quad.tl.colors = quad.tr.colors = quad.bl.colors = quad.br.colors = Color4B::RED; };
     auto batch = create();
     show(batch);
     GoldenRunner::runFrames(3);
     auto quads = batch->getTextureAtlas()->getQuads();
     GoldenRunner::runFrames(3);
-    paint(quads[7]);
+    paint(quads[changed]);
     GoldenRunner::runFrames(1);
     const auto actual = takePicture();
     batch = create();
     show(batch);
     const auto unpainted = takePicture();
-    paint(batch->getTextureAtlas()->getQuads()[7]);
+    paint(batch->getTextureAtlas()->getQuads()[changed]);
     GoldenRunner::runFrames(1);
     const auto expected = takePicture();
     if (expected == unpainted)
@@ -2475,6 +2484,18 @@ std::string customProgramsAreUsed()
 }
 
 #if HAS_RENDER_THREAD
+/** By how much a color channel may differ if the shader for different textures draws something instead of the usual one. */
+int toleranceOfMerging()
+{
+#if defined(CC_USE_VULKAN) && CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    // Shaders for phones calculate colors with less precision, and the driver decides for every shader with how much. With
+    // full precision in both there is no difference. The OpenGL ES of emulators always uses that.
+    if (Renderer::getActiveRenderBackend() == RenderBackend::VULKAN)
+        return 4; // Several layers lie on top of each other.
+#endif
+    return 0;
+}
+
 /**
  * Draws nodes with and without merging different textures and compares. That happens in a texture: in a window the shader
  * may also do part of the blending, which rounds once more. textIsBlendedExactly() is about that.
@@ -2482,13 +2503,7 @@ std::string customProgramsAreUsed()
 std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws)[2])
 {
     auto renderer = Director::getInstance()->getRenderer();
-    int tolerance = 0;
-#if defined(CC_USE_VULKAN) && CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
-    // Shaders for phones calculate colors with less precision, and the driver decides for every shader with how much. With
-    // full precision in both there is no difference. The OpenGL ES of emulators always uses that.
-    if (Renderer::getActiveRenderBackend() == RenderBackend::VULKAN)
-        tolerance = 4; // Several layers lie on top of each other.
-#endif
+    const int tolerance = toleranceOfMerging();
     const auto size = Director::getInstance()->getVisibleSize();
     std::vector<unsigned char> pixels[2];
     show(nullptr);
@@ -2634,6 +2649,134 @@ std::string textIsBlendedExactly()
     FileUtils::getInstance()->writeStringToFile(report, GoldenRunner::option("CC_GOLDEN_OUT", ".") + "/blending.txt");
     return result;
 }
+
+std::string drawCallsAreSaved()
+{
+    // Every image has a texture of its own, as if each came from another atlas. Text is blended in another way than images
+    // whose color is multiplied with the alpha already. It must not keep them apart, however few of them there are.
+    const auto createTexture = [](int index, bool isPremultiplied) {
+        std::vector<unsigned char> pixels(16 * 16 * 4);
+        for (size_t i = 0; i < pixels.size(); i += 4)
+        {
+            const int alpha = i / 4 % 16 < 4 ? 120 : 255;
+            const int color[] = {index * 37 % 200 + 50, index * 71 % 200 + 50, index * 113 % 200 + 50};
+            for (int channel = 0; channel < 3; ++channel)
+                pixels[i + channel] = static_cast<unsigned char>(isPremultiplied ? color[channel] * alpha / 255 : color[channel]);
+            pixels[i + 3] = static_cast<unsigned char>(alpha);
+        }
+        auto image = new Image();
+        image->initWithRawData(pixels.data(), pixels.size(), 16, 16, 8, isPremultiplied);
+        auto texture = new Texture2D();
+        texture->initWithImage(image);
+        texture->autorelease();
+        image->release();
+        return texture;
+    };
+    // P is an image whose color is multiplied with the alpha already, I is any other image, B is 500 images with the same
+    // texture, and T is a text on top of the image before.
+    const auto create = [&](const std::string& order) {
+        auto root = Node::create();
+        for (int i = 0; i < static_cast<int>(order.size()); ++i)
+        {
+            const bool isText = order[i] == 'T';
+            Node* node = nullptr;
+            if (isText)
+            {
+                node = Label::createWithTTF(std::to_string(i), "fonts/arial.ttf", 16);
+            }
+            else
+            {
+                auto texture = createTexture(i, order[i] != 'I');
+                node = Sprite::createWithTexture(texture);
+                for (int k = 1; order[i] == 'B' && k < 500; ++k)
+                    node->addChild(Sprite::createWithTexture(texture));
+            }
+            const int place = isText ? i - 1 : i;
+            node->setPosition(center() + Vec2(place % 8 * 30.0f - 90, place / 8 * 30.0f - 45));
+            root->addChild(node);
+        }
+        return root;
+    };
+    const std::pair<std::string, ssize_t> arrangements[] = {
+        {"PPPPPPPTPPPPPPPTPPPPPPPTPPPPPPPT", 4}, // as many textures at once as possible
+        {"PPPPPPPPP", 2},
+        {"PT", 1},
+        {"PP", 1},
+        {"IPI", 3},  // P and I are never drawn together
+        {"PTIT", 2}, // but both with text
+        {"BTPP", 2}, // so many vertices are not worth it, but they do not keep the others apart
+    };
+    auto renderer = Director::getInstance()->getRenderer();
+    show(nullptr);
+    const auto otherDraws = renderer->getDrawnBatches();
+    for (const auto& arrangement : arrangements)
+    {
+        const auto name = arrangement.first + ": ";
+        Picture pictures[2];
+        ssize_t draws[2] = {0};
+        for (int together = 0; together < 2; ++together)
+        {
+            renderer->setMultiTextureBatchingEnabled(together != 0);
+            show(create(arrangement.first));
+            draws[together] = renderer->getDrawnBatches() - otherDraws;
+            pictures[together] = takePicture();
+        }
+        const auto separate = static_cast<ssize_t>(arrangement.first.size());
+        if (draws[0] != separate)
+            return name + std::to_string(draws[0]) + " draws instead of " + std::to_string(separate) + " without merging";
+#ifndef CC_USE_METAL
+        if (draws[1] != arrangement.second)
+            return name + std::to_string(draws[1]) + " draws instead of " + std::to_string(arrangement.second);
+#endif
+        const auto difference = compare(pictures[1], pictures[0], "drawCallsAreSaved", 1 + toleranceOfMerging());
+        if (!difference.empty())
+            return name + difference;
+    }
+    return "";
+}
+
+#ifndef CC_USE_METAL
+std::string vertexArraysAreReused()
+{
+#if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32 || CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    // A model has an index buffer for every part, and all of them share the vertices. Nothing may be created again and again.
+    static decltype(glGenVertexArrays) original;
+    static std::atomic<int> created;
+    if (Renderer::getActiveRenderBackend() != RenderBackend::OPENGL || !glGenVertexArrays)
+        return "";
+    auto root = Node::create();
+    for (int i = 0; i < 2; ++i)
+    {
+        auto sprite = Sprite3D::create("Sprite3DTest/ReskinGirl.c3b");
+        if (sprite->getMeshCount() < 6)
+            return "the model has only " + std::to_string(sprite->getMeshCount()) + " parts";
+        sprite->setPosition(center() + Vec2(i * 80.0f - 40, -60));
+        root->addChild(sprite);
+        auto image = Sprite::create("Images/grossini.png"); // so that something else is bound in between
+        image->setPosition(center() + Vec2(i * 80.0f - 40, 100));
+        root->addChild(image);
+    }
+    show(root);
+    // If the default vertex array happened to have the vertices of the model, the parts would be drawn with that one.
+    auto& scheduler = backend::Device::getInstance()->scheduler();
+    scheduler.runOnExecutor([&] { scheduler.executor().forgetState(); });
+    GoldenRunner::runFrames(20);
+    scheduler.runOnExecutor([] {
+        original = glGenVertexArrays;
+        created = 0;
+        glGenVertexArrays = [](GLsizei count, GLuint* arrays) {
+            created += count;
+            original(count, arrays);
+        };
+    });
+    GoldenRunner::runFrames(10);
+    scheduler.runOnExecutor([] { glGenVertexArrays = original; });
+    if (created)
+        return std::to_string(created) + " vertex arrays were created in 10 frames";
+#endif
+    return "";
+}
+#endif
 
 std::string readbacksAreAnsweredBeforeTheBackground()
 {
@@ -3190,6 +3333,144 @@ std::string checkColor(const Picture& picture, const Vec2& position, const Color
     if (std::abs(color.r - expected.r) <= tolerance && std::abs(color.g - expected.g) <= tolerance && std::abs(color.b - expected.b) <= tolerance)
         return "";
     return what + ": " + StringUtils::format("%d,%d,%d instead of %d,%d,%d", color.r, color.g, color.b, expected.r, expected.g, expected.b);
+}
+
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+/** The context has the newest version of OpenGL ES the device can give. Everything else has to know the version it really has. */
+std::string contextIsTheNewest()
+{
+    // What is asked for: from new to old, and only one major version if the app wants that.
+    for (const int wanted : {0, 2, 3})
+    {
+        int last = 100, count = 0;
+        for (;; ++count)
+        {
+            const auto attributes = WindowSurface::getContextAttributes(wanted, count);
+            if (attributes.empty())
+                break;
+            if (attributes.size() % 2 != 1 || attributes.back() != EGL_NONE || attributes[0] != EGL_CONTEXT_CLIENT_VERSION)
+                return "the attributes are not valid";
+            const int version = attributes[1] * 10 + (attributes.size() > 3 ? attributes[3] : 0);
+            if (version >= last || (wanted && attributes[1] != wanted))
+                return StringUtils::format("version %d is asked for after %d, the app wants %d", version, last, wanted);
+            last = version;
+        }
+        if (!count || (wanted != 3 && last != 20) || (wanted == 3 && last != 30))
+            return StringUtils::format("the last version is %d, the app wants %d", last, wanted);
+    }
+
+    // What the driver gives, tried without the engine. A thread that has no context must not disturb the others.
+    int newest = 0, temporary = 0;
+    std::thread([&] {
+        const auto read = [] {
+            int major = 0, minor = 0;
+            const auto text = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+            return text && std::sscanf(text, "OpenGL ES %d.%d", &major, &minor) == 2 ? major * 10 + minor : 0;
+        };
+        const auto display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        const EGLint configAttributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+        const EGLint size[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+        EGLConfig config = nullptr;
+        EGLint count = 0;
+        eglChooseConfig(display, configAttributes, &config, 1, &count);
+        const auto surface = eglCreatePbufferSurface(display, config, size);
+        for (const auto& version : {std::make_pair(2, 0), std::make_pair(3, 0), std::make_pair(3, 1), std::make_pair(3, 2)})
+        {
+            const EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION, version.first, version.second ? 0x30FB : EGL_NONE, version.second, EGL_NONE}; // the minor version
+            const auto context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
+            if (context == EGL_NO_CONTEXT)
+                continue;
+            eglMakeCurrent(display, surface, surface, context);
+            newest = std::max(newest, read());
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroyContext(display, context);
+        }
+        eglDestroySurface(display, surface);
+        WindowSurface::runWithTemporaryContext([&] { temporary = read(); });
+        eglReleaseThread();
+    }).join();
+
+    const auto configuration = Configuration::getInstance();
+    const int used = configuration->getGLESVersion();
+    if (configuration->getValue("gles_version").asInt() != used)
+        return "getValue and getGLESVersion have different answers";
+    if (temporary != newest)
+        return StringUtils::format("a temporary context has version %d, the device can do %d", temporary, newest);
+    const bool usesOpenGL = std::strstr(backend::Device::getInstance()->getDeviceInfo()->getVersion(), "OpenGL ES");
+    if (used != (usesOpenGL ? newest : 0))
+        return StringUtils::format("the engine uses version %d, the device can do %d", used, newest);
+    return "";
+}
+#endif
+
+/** All shaders of the engine have the precision it was built with. Otherwise the same image has other colors, depending on what draws it. */
+std::string engineShadersHaveOnePrecision()
+{
+    const auto last = static_cast<int>(backend::ProgramType::CUSTOM_PROGRAM);
+    for (int i = 0; i < last; ++i)
+    {
+        const auto type = static_cast<backend::ProgramType>(i);
+        const auto program = backend::Program::getBuiltinProgram(type);
+        if (!program)
+            return StringUtils::format("the engine has no program %d", i);
+        // The distances of this one always need highp.
+        const bool needsHighp = type == backend::ProgramType::LAYER_RADIA_GRADIENT;
+        if (program->getFragmentShader().find(needsHighp ? "precision highp float;" : CC_FRAGMENT_PRECISION) == std::string::npos)
+            return StringUtils::format("program %d has another precision than %s", i, needsHighp ? "highp" : CC_SHADER_PRECISION);
+    }
+    return "";
+}
+
+/** If a shader asks for highp, its colors do not lose precision before they become pixels, whatever the backend is. */
+std::string highpReachesTheScreen()
+{
+    const int version = Configuration::getInstance()->getGLESVersion();
+    if (version && version < 30)
+        return ""; // It has no highp output.
+    // Values just above the middle between two colors, so the higher one is right. From 0.5 to 1, mediump only has multiples of 1 / 2048, and phones
+    // take the next lower one for a mediump output. Those are chosen for which that is below the middle, so the lower color appears.
+    // The nearest multiple has to be above the middle: some GPUs round every output to it, which nothing in a shader can change.
+    const double ABOVE = 0.07, BELOW = 0.01;
+    std::vector<int> colors;
+    for (int color = 128; color < 255 && colors.size() < 12; ++color)
+    {
+        const double steps = (color + 0.5 + ABOVE) / 255 * 2048;
+        if (std::floor(steps) / 2048 * 255 < color + 0.5 - BELOW && std::round(steps) > std::floor(steps))
+            colors.push_back(color);
+    }
+    if (colors.empty())
+        return "no value shows the difference";
+    const auto positionOf = [&colors](std::size_t i) { return center() + Vec2((i - colors.size() / 2.0f) * 25, -10); };
+
+    // The second shader is not valid in the language the first one needs on a phone. It has to work anyway, but may be rounded.
+    for (const auto& item : {std::make_pair("regression_Highp.frag", 0), std::make_pair("regression_Reserved.frag", 1)})
+    {
+        auto program = backend::Device::getInstance()->newProgram(positionColor_vert, FileUtils::getInstance()->getStringFromFile(std::string("Shaders/") + item.first));
+        auto row = Node::create();
+        for (std::size_t i = 0; i < colors.size(); ++i)
+        {
+            auto layer = LayerColor::create(Color4B::WHITE, 20, 20);
+            layer->setPosition(positionOf(i));
+            auto state = new backend::ProgramState(program);
+            const float value = static_cast<float>((colors[i] + 0.5 + ABOVE) / 255);
+            const Vec4 tint(value, value, value, 1);
+            state->setUniform(state->getUniformLocation("u_tint"), &tint, sizeof(tint));
+            layer->setProgramState(state);
+            state->release();
+            row->addChild(layer);
+        }
+        CC_SAFE_RELEASE(program);
+        show(row);
+        const auto picture = takePicture();
+        for (std::size_t i = 0; i < colors.size(); ++i)
+        {
+            const auto expected = static_cast<GLubyte>(colors[i] + 1);
+            const auto problem = checkColor(picture, positionOf(i) + Vec2(10, 10), Color3B(expected, expected, expected), item.first, item.second);
+            if (!problem.empty())
+                return problem;
+        }
+    }
+    return "";
 }
 
 std::string pointsHaveCoordinates()
@@ -4236,6 +4517,11 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
             {"SpineSetupPoseHasTwoColors", spineSetupPoseHasTwoColors},
             {"SpineSkinsHaveTheirOwnBones", spineSkinsHaveTheirOwnBones},
             {"SpineTwoColorsAreUpToDate", spineTwoColorsAreUpToDate},
+            {"EngineShadersHaveOnePrecision", engineShadersHaveOnePrecision},
+            {"HighpReachesTheScreen", highpReachesTheScreen},
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+            {"ContextIsTheNewest", contextIsTheNewest},
+#endif
             {"PointsHaveCoordinates", pointsHaveCoordinates},
             {"MissingInputsHaveDefaults", missingInputsHaveDefaults},
             {"VertexShadersCanReadTextures", vertexShadersCanReadTextures},
@@ -4249,6 +4535,10 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
 #if HAS_RENDER_THREAD
             {"TextIsDrawnWithImages", textIsDrawnWithImages},
             {"TextIsBlendedExactly", textIsBlendedExactly},
+            {"DrawCallsAreSaved", drawCallsAreSaved},
+#ifndef CC_USE_METAL
+            {"VertexArraysAreReused", vertexArraysAreReused},
+#endif
             {"BigImagesArriveComplete", bigImagesArriveComplete},
             {"CompressedImagesAreShown", compressedImagesAreShown},
             {"ReadbacksAreAnsweredBeforeTheBackground", readbacksAreAnsweredBeforeTheBackground},

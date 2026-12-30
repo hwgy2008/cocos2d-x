@@ -31,6 +31,7 @@
 #include <android/native_window.h>
 #include <functional>
 #include <memory>
+#include <vector>
 
 NS_CC_BEGIN
 
@@ -57,6 +58,7 @@ public:
      * Replaces the window. When this returns nobody uses the previous one any more.
      * @param owner Names the view that shows the window. There can be a new one before the old one is gone.
      * @param configId The EGL_CONFIG_ID to create the context with. Ignored once there is a context.
+     * @param clientVersion See getContextAttributes(). Ignored once there is a context.
      */
     void setWindow(ANativeWindow* window, int owner, int configId, int clientVersion);
     /** Takes the window away, unless another view has replaced it already. When this returns nobody uses it any more. */
@@ -92,6 +94,17 @@ public:
      */
     static bool runWithTemporaryContext(const std::function<void()>& work);
 
+    /**
+     * What to create a context with, so that it has the newest version of OpenGL ES there is: 3.2, 3.1, 3.0 or 2.0. Start with attempt 0 and go on
+     * while eglCreateContext fails. A driver can give a newer version than it was asked for, so what a context can do is only told by GL_VERSION.
+     *
+     * Use what worked again if the context has to be replaced. The engine has decided by its version what to use, and another attempt could
+     * give an older one if the driver fails for a reason of its own.
+     * @param clientVersion The major version the app wants, 0 for the newest.
+     * @return Attributes for eglCreateContext, empty if there is nothing left to try.
+     */
+    static std::vector<EGLint> getContextAttributes(int clientVersion, int attempt);
+
     bool attachToThread() override;
     void detachFromThread() override;
     bool sharesMainThread() const override { return true; }
@@ -103,6 +116,8 @@ private:
 
     void replaceWindow(ANativeWindow* window, int owner);
     bool usesVulkan() const;
+    /** Returns EGL_NO_CONTEXT if it fails. Otherwise `attributes` is what worked, and the only thing that is tried if it was not empty before. */
+    static EGLContext createContext(EGLDisplay display, EGLConfig config, int clientVersion, std::vector<EGLint>& attributes);
     bool createContext();
     bool replaceContext();
     void createSurface();
@@ -110,7 +125,8 @@ private:
     EGLint makeCurrent();
 
     int _configId = 0;
-    int _clientVersion = 2;
+    int _clientVersion = 0;
+    std::vector<EGLint> _contextAttributes; ///< What the first context was created with. Only kept in memory, the next start of the app tries again.
     int _swapInterval = 1;
     ANativeWindow* _window = nullptr;
     int _windowOwner = 0;

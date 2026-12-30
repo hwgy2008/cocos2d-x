@@ -65,6 +65,12 @@ namespace spine {
 			return {mix(a->bounds.minX, b->bounds.minX, ratio), mix(a->bounds.minY, b->bounds.minY, ratio), mix(a->bounds.maxX, b->bounds.maxX, ratio), mix(a->bounds.maxY, b->bounds.maxY, ratio)};
 		}
 
+		CachedAnimation::Moment::Scale CachedAnimation::Moment::getScale() const {
+			const float UNIT = 1.f / 65535;
+			const Bounds &from = a->bounds, &to = b->bounds;
+			return {mix(from.minX, to.minX, ratio), mix(from.minY, to.minY, ratio), (from.maxX - from.minX) * UNIT * (1 - ratio), (from.maxY - from.minY) * UNIT * (1 - ratio), (to.maxX - to.minX) * UNIT * ratio, (to.maxY - to.minY) * UNIT * ratio};
+		}
+
 		void CachedAnimation::draw(float time, const DrawInput &input, bool boundsOnly, FrameArena &arena, DrawResult &result) const {
 			const Moment moment = locate(time);
 			const Frame &a = *moment.a, &b = *moment.b;
@@ -88,13 +94,10 @@ namespace spine {
 
 			const uint16_t *positionA = positions.data() + a.firstPosition, *positionB = positions.data() + b.firstPosition;
 			const uint16_t *colorA = colors.data() + a.firstColor, *colorB = colors.data() + b.firstColor;
-			// 65535 is 257 times 255, so after this conversion the unit of the color is that of the bytes in the vertices.
-			const float COLOR_UNIT = 1.f / 257;
+			// Every step of the color is the same as in the shader of InstancedBatch, only then are both the same once the fraction is cut off.
+			const float COLOR_UNIT = getColorUnit(), BYTE = 1.f / 255;
 			const float tint[] = {input.tint.r * COLOR_UNIT, input.tint.g * COLOR_UNIT, input.tint.b * COLOR_UNIT, input.tint.a * COLOR_UNIT};
-			const float UNIT = 1.f / 65535;
-			const float baseX = mix(a.bounds.minX, b.bounds.minX, ratio), baseY = mix(a.bounds.minY, b.bounds.minY, ratio);
-			const float scaleXA = (a.bounds.maxX - a.bounds.minX) * UNIT * (1 - ratio), scaleYA = (a.bounds.maxY - a.bounds.minY) * UNIT * (1 - ratio);
-			const float scaleXB = (b.bounds.maxX - b.bounds.minX) * UNIT * ratio, scaleYB = (b.bounds.maxY - b.bounds.minY) * UNIT * ratio;
+			const Moment::Scale scale = moment.getScale();
 			const float *uv = list.uvs.data();
 			float *vertex = result.list.vertices;
 			for (const Part &part : list.parts) {
@@ -104,15 +107,15 @@ namespace spine {
 				// picture.
 				if (color[3] <= 0) color[0] = color[1] = color[2] = 0;
 				if (input.premultipliedAlpha)
-					for (int i = 0; i < 3; i++) color[i] *= color[3] / 255;
+					for (int i = 0; i < 3; i++) color[i] *= color[3] * BYTE;
 				unsigned char light[4], dark[4] = {0, 0, 0, static_cast<unsigned char>(input.premultipliedAlpha ? 255 : 0)};
 				for (int i = 0; i < 4; i++) light[i] = static_cast<unsigned char>(color[i]);
 				if (part.hasDark)
 					for (int i = 0; i < 3; i++) dark[i] = static_cast<unsigned char>(mix(colorA[4 + i], colorB[4 + i], ratio) * COLOR_UNIT);
 
 				for (int i = 0; i < part.vertexCount; i++, vertex += stride, positionA += 2, positionB += 2, uv += 2) {
-					vertex[0] = baseX + positionA[0] * scaleXA + positionB[0] * scaleXB;
-					vertex[1] = baseY + positionA[1] * scaleYA + positionB[1] * scaleYB;
+					vertex[0] = scale.baseX + positionA[0] * scale.scaleXA + positionB[0] * scale.scaleXB;
+					vertex[1] = scale.baseY + positionA[1] * scale.scaleYA + positionB[1] * scale.scaleYB;
 					vertex[2] = 0;
 					std::memcpy(vertex + 3, light, sizeof(light));
 					if (stride == 7) std::memcpy(vertex + 4, dark, sizeof(dark));

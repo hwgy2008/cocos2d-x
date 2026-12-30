@@ -23,14 +23,8 @@
  * THE SOFTWARE.
  */
 
-const char* positionTextureColorIndex_frag = R"(
-#ifdef GL_ES
-precision lowp float;
-#define MEDIUM mediump
-#else
-#define MEDIUM
-#endif
-varying MEDIUM float v_textureIndex; // see MergedVertex in CCTrianglesBatcher.cpp
+const char* positionTextureColorIndex_frag = CC_FRAGMENT_PRECISION R"(
+varying float v_textureIndex; // see MergedVertex in CCTrianglesBatcher.cpp
 
 varying vec4 v_fragmentColor;
 varying vec2 v_texCoord;
@@ -47,36 +41,57 @@ uniform sampler2D u_texture7;
 void main()
 {
     // The index is the same all over a triangle, so neighbouring pixels always take the same branch.
+    // Images and text choose their texture apart from each other. Doing it once for both looks simpler, but then every pixel of an image
+    // pays for what only text needs. Text must not come after all images either: a phone took 1.4 to 1.5 times as long for it.
     vec4 color;
-    MEDIUM float index = v_textureIndex;
-    bool premultiplies = index > 31.5;
-    if (premultiplies)
-        index -= 32.0;
-    MEDIUM float content = floor((index + 0.5) / 8.0);
-    index -= content * 8.0;
-    if (index < 0.5)
-        color = texture2D(u_texture0, v_texCoord);
-    else if (index < 1.5)
-        color = texture2D(u_texture1, v_texCoord);
-    else if (index < 2.5)
-        color = texture2D(u_texture2, v_texCoord);
-    else if (index < 3.5)
-        color = texture2D(u_texture3, v_texCoord);
-    else if (index < 4.5)
-        color = texture2D(u_texture4, v_texCoord);
-    else if (index < 5.5)
-        color = texture2D(u_texture5, v_texCoord);
-    else if (index < 6.5)
-        color = texture2D(u_texture6, v_texCoord);
+    if (v_textureIndex < 7.5)
+    {
+        if (v_textureIndex < 0.5)
+            color = texture2D(u_texture0, v_texCoord);
+        else if (v_textureIndex < 1.5)
+            color = texture2D(u_texture1, v_texCoord);
+        else if (v_textureIndex < 2.5)
+            color = texture2D(u_texture2, v_texCoord);
+        else if (v_textureIndex < 3.5)
+            color = texture2D(u_texture3, v_texCoord);
+        else if (v_textureIndex < 4.5)
+            color = texture2D(u_texture4, v_texCoord);
+        else if (v_textureIndex < 5.5)
+            color = texture2D(u_texture5, v_texCoord);
+        else if (v_textureIndex < 6.5)
+            color = texture2D(u_texture6, v_texCoord);
+        else
+            color = texture2D(u_texture7, v_texCoord);
+    }
     else
-        color = texture2D(u_texture7, v_texCoord);
+    {
+        float index = v_textureIndex;
+        bool premultiplies = index > 31.5;
+        if (premultiplies)
+            index -= 32.0;
+        float content = floor((index + 0.5) / 8.0);
+        index -= content * 8.0;
+        if (index < 0.5)
+            color = texture2D(u_texture0, v_texCoord);
+        else if (index < 1.5)
+            color = texture2D(u_texture1, v_texCoord);
+        else if (index < 2.5)
+            color = texture2D(u_texture2, v_texCoord);
+        else if (index < 3.5)
+            color = texture2D(u_texture3, v_texCoord);
+        else if (index < 4.5)
+            color = texture2D(u_texture4, v_texCoord);
+        else if (index < 5.5)
+            color = texture2D(u_texture5, v_texCoord);
+        else if (index < 6.5)
+            color = texture2D(u_texture6, v_texCoord);
+        else
+            color = texture2D(u_texture7, v_texCoord);
 
-    // Glyphs only say where to draw. See TrianglesCommand::TextureContent and labelOutline_frag.
-    if (content > 0.5)
-        color = vec4(1.0, 1.0, 1.0, content < 1.5 ? color.a : content < 2.5 ? color.r * (1.0 - color.a) : color.r);
-    color *= v_fragmentColor;
-    if (premultiplies)
-        color.rgb *= color.a;
-    gl_FragColor = color;
+        // Glyphs only say where to draw. See TrianglesCommand::TextureContent and labelOutline_frag.
+        float alpha = content < 1.5 ? color.a : content < 2.5 ? color.r * (1.0 - color.a) : color.r;
+        color = vec4(vec3(premultiplies ? alpha * v_fragmentColor.a : 1.0), alpha);
+    }
+    gl_FragColor = v_fragmentColor * color;
 }
 )";

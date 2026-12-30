@@ -83,6 +83,12 @@ public:
     virtual const char* getVersion() const = 0;
 
     /**
+     * Get the version of OpenGL ES that is used. Android uses the newest one the device has.
+     * @return 10 * major + minor, for example 32 for OpenGL ES 3.2. 0 if the engine does not draw with OpenGL ES, but with OpenGL, Vulkan or Metal.
+     */
+    inline int getGLESVersion() const { return _glesVersion; }
+
+    /**
      * get extensions.
      * @return Extension supported by device.
      */
@@ -126,6 +132,7 @@ protected:
     int _maxTextureSize = 0; ///< Maximum texture size.
     int _maxTextureUnits = 0; ///< Maximum texture unit.
     int _maxSamplesAllowed = 0; ///< Maximum sampler count.
+    int _glesVersion = 0; ///< Version of OpenGL ES, 0 for another backend.
 };
 
 //end of _backend group

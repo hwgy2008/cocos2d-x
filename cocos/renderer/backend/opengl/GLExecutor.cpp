@@ -32,6 +32,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -46,6 +47,58 @@ const char* glString(GLenum name)
     auto text = reinterpret_cast<const char*>(glGetString(name));
     return text ? text : "";
 }
+
+/** What DeviceInfo::getGLESVersion() returns, for the context that is current. */
+int glesVersion()
+{
+    int major = 0, minor = 0;
+    return std::sscanf(glString(GL_VERSION), "OpenGL ES %d.%d", &major, &minor) == 2 ? major * 10 + minor : 0;
+}
+
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+/** Whether the default precision of a shader is highp. If that depends on a condition, the answer is yes even if the condition is not met. */
+bool asksForHighp(const std::string& source)
+{
+    static const std::string STATEMENT = "precision";
+    for (auto at = source.find(STATEMENT); at != std::string::npos; at = source.find(STATEMENT, at))
+    {
+        at += STATEMENT.size();
+        char precision[8] = "", type[8] = "";
+        if (std::sscanf(source.c_str() + at, " %7[a-z] %7[a-z0-9A-Z]", precision, type) == 2 && !std::strcmp(precision, "highp") && !std::strcmp(type, "float"))
+            return true;
+    }
+    return false;
+}
+
+/**
+ * What the driver gets for a shader: with default precisions, because some devices require them, and in GLSL ES 3.00 if the output has to be highp.
+ *
+ * In GLSL ES 1.00 gl_FragColor is always mediump. What a shader calculates with highp is rounded there in the last step, and nothing it can write
+ * changes that. Vulkan does not have this limit, so the same shader had other colors than there: on a phone about every tenth pixel of a stretched
+ * image differed. In GLSL ES 3.00 the output is an ordinary variable. All that differs for the shaders of the engine and of games are the names below.
+ */
+std::string toDriverSource(GLenum stage, const std::string& source, bool hasHighpOutput)
+{
+    const bool isVertex = stage == GL_VERTEX_SHADER;
+    const std::string precisions = isVertex ? "precision highp float;\nprecision highp int;\n" : "precision mediump float;\nprecision mediump int;\n";
+    if (!hasHighpOutput)
+        return "#version 100\n" + precisions + source;
+
+    std::string text = "#version 300 es\n" + precisions;
+    text += isVertex ? "#define attribute in\n#define varying out\n" : "#define varying in\nlayout(location = 0) out highp vec4 cc_FragColor;\n";
+    text += "#define texture2D texture\n#define texture2DProj textureProj\n#define texture2DLod textureLod\n#define texture2DProjLod textureProjLod\n"
+            "#define textureCube texture\n#define textureCubeLod textureLod\n";
+    // Not a macro as well, because names that start with "gl_" cannot be defined.
+    static const std::string OLD_OUTPUT = "gl_FragColor", OUTPUT = "cc_FragColor";
+    std::size_t begin = 0;
+    for (auto at = source.find(OLD_OUTPUT); at != std::string::npos; at = source.find(OLD_OUTPUT, begin))
+    {
+        text.append(source, begin, at - begin).append(OUTPUT);
+        begin = at + OLD_OUTPUT.size();
+    }
+    return text.append(source, begin, std::string::npos);
+}
+#endif
 
 /** Types that applyUniforms() knows. */
 bool isSettable(GLenum type)
@@ -119,7 +172,9 @@ void GLExecutor::queryCaps()
     _caps.vendor = glString(GL_VENDOR);
     _caps.renderer = glString(GL_RENDERER);
     _caps.version = glString(GL_VERSION);
+    _caps.glesVersion = glesVersion();
     _caps.extensions = glString(GL_EXTENSIONS);
+    const bool isES3 = _caps.glesVersion >= 30; // What was an extension of OpenGL ES 2 is part of it, and the driver need not list it any more.
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &_caps.maxVertexAttributes);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &_caps.maxTextureSize);
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &_caps.maxTextureUnits);
@@ -133,7 +188,7 @@ void GLExecutor::queryCaps()
     feature(FeatureType::S3TC) = has("GL_EXT_texture_compression_s3tc");
 #endif
     feature(FeatureType::ASTC) = has("GL_KHR_texture_compression_astc_ldr") || has("GL_OES_texture_compression_astc");
-    feature(FeatureType::ETC2) = _caps.version.find("OpenGL ES 3") != std::string::npos || has("GL_ARB_ES3_compatibility");
+    feature(FeatureType::ETC2) = isES3 || has("GL_ARB_ES3_compatibility");
     feature(FeatureType::AMD_COMPRESSED_ATC) = has("GL_AMD_compressed_ATC_texture");
     feature(FeatureType::PVRTC) = has("GL_IMG_texture_compression_pvrtc");
 #ifdef CC_PLATFORM_PC
@@ -142,19 +197,19 @@ void GLExecutor::queryCaps()
     feature(FeatureType::IMG_FORMAT_BGRA8888) = has("GL_IMG_texture_format_BGRA8888");
 #endif
     feature(FeatureType::DISCARD_FRAMEBUFFER) = has("GL_EXT_discard_framebuffer");
-    feature(FeatureType::PACKED_DEPTH_STENCIL) = has("GL_OES_packed_depth_stencil");
+    feature(FeatureType::PACKED_DEPTH_STENCIL) = isES3 || has("GL_OES_packed_depth_stencil");
 #ifdef CC_PLATFORM_PC
     feature(FeatureType::VAO) = has("vertex_array_object");
 #else
-    feature(FeatureType::VAO) = has("GL_OES_vertex_array_object");
+    feature(FeatureType::VAO) = isES3 || has("GL_OES_vertex_array_object");
 #endif
 #if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32 || CC_TARGET_PLATFORM == CC_PLATFORM_LINUX || CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
     // These are pointers, which can be missing although the driver lists the extension.
     _hasVertexArrays = feature(FeatureType::VAO) && glGenVertexArrays && glBindVertexArray && glDeleteVertexArrays;
 #endif
-    _hasMaxLevel = _caps.version.find("OpenGL ES") == std::string::npos || _caps.version.find("OpenGL ES 3") != std::string::npos;
+    _hasMaxLevel = isES3 || !_caps.glesVersion;
     feature(FeatureType::MAPBUFFER) = has("GL_OES_mapbuffer");
-    feature(FeatureType::DEPTH24) = has("GL_OES_depth24");
+    feature(FeatureType::DEPTH24) = isES3 || has("GL_OES_depth24");
 }
 
 void GLExecutor::invalidateState()
@@ -240,6 +295,7 @@ void GLExecutor::bindBuffer(GLenum target, GLuint id)
 void GLExecutor::createBuffer(GLBuffer& buffer, const CreateBufferCommand& command)
 {
     glGenBuffers(1, &buffer.id);
+    buffer.serial = ++_createdBuffers;
     buffer.target = command.type == BufferType::VERTEX ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER;
     buffer.usage = command.usage == BufferUsage::STATIC ? GL_STATIC_DRAW : GL_DYNAMIC_DRAW;
 }
@@ -416,22 +472,21 @@ void GLExecutor::useProgram(GLuint id)
     _current.programValid = true;
 }
 
-GLuint GLExecutor::compileShader(GLenum stage, const std::string& source, std::string& log)
+GLuint GLExecutor::compileShader(GLenum stage, const std::string& source, bool hasHighpOutput, std::string& log)
 {
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    const std::string text = toDriverSource(stage, source, hasHighpOutput);
+#else
+    const std::string& text = source;
+#endif
     auto& cache = _shaders[stage == GL_VERTEX_SHADER ? 0 : 1];
-    auto cached = cache.find(source);
+    auto cached = cache.find(text);
     if (cached != cache.end())
         return cached->second;
 
-#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
-    // Some devices require explicit default precisions.
-    const char* prefix = stage == GL_VERTEX_SHADER ? "#version 100\n precision highp float;\n precision highp int;\n" : "precision mediump float;\n precision mediump int;\n";
-#else
-    const char* prefix = "";
-#endif
     const GLuint shader = glCreateShader(stage);
-    const GLchar* sources[] = {prefix, source.c_str()};
-    glShaderSource(shader, 2, sources, nullptr);
+    const GLchar* sources[] = {text.c_str()};
+    glShaderSource(shader, 1, sources, nullptr);
     glCompileShader(shader);
     GLint status = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
@@ -439,20 +494,36 @@ GLuint GLExecutor::compileShader(GLenum stage, const std::string& source, std::s
     {
         GLint length = 0;
         glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
-        std::string text(std::max(length, 1), '\0');
-        glGetShaderInfoLog(shader, length, nullptr, text.data());
-        log += "failed to compile shader: " + std::string(text.c_str()) + "\n" + source;
+        std::string problem(std::max(length, 1), '\0');
+        glGetShaderInfoLog(shader, length, nullptr, problem.data());
+        log += "failed to compile shader: " + std::string(problem.c_str()) + "\n" + source;
         glDeleteShader(shader);
         return 0;
     }
-    cache.emplace(source, shader);
+    cache.emplace(text, shader);
     return shader;
 }
 
 bool GLExecutor::link(GLProgram& program, const ProgramSource& source, const ProgramReflection* known, ProgramReflection& reflection)
 {
-    const GLuint vertex = compileShader(GL_VERTEX_SHADER, source.vertex, reflection.log);
-    const GLuint fragment = compileShader(GL_FRAGMENT_SHADER, source.fragment, reflection.log);
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    // The version is asked for here and not kept, because a program can also be inspected in a temporary context before there is a real one.
+    if (asksForHighp(source.fragment) && glesVersion() >= 30)
+    {
+        std::string problem;
+        if (link(program, source, true, known, problem))
+            return true;
+        // The shader has something that is not allowed any more, such as a variable called "sample". It still works in its own language.
+        CCLOG("cocos2d: a shader asks for highp, but its colors are rounded to mediump, because it is not valid in GLSL ES 3.00: %s", problem.c_str());
+    }
+#endif
+    return link(program, source, false, known, reflection.log);
+}
+
+bool GLExecutor::link(GLProgram& program, const ProgramSource& source, bool hasHighpOutput, const ProgramReflection* known, std::string& log)
+{
+    const GLuint vertex = compileShader(GL_VERTEX_SHADER, source.vertex, hasHighpOutput, log);
+    const GLuint fragment = compileShader(GL_FRAGMENT_SHADER, source.fragment, hasHighpOutput, log);
     if (!vertex || !fragment)
         return false;
 
@@ -472,7 +543,7 @@ bool GLExecutor::link(GLProgram& program, const ProgramSource& source, const Pro
         glGetProgramiv(program.id, GL_INFO_LOG_LENGTH, &length);
         std::string text(std::max(length, 1), '\0');
         glGetProgramInfoLog(program.id, length, nullptr, text.data());
-        reflection.log += "failed to link program: " + std::string(text.c_str());
+        log += "failed to link program: " + std::string(text.c_str());
         glDeleteProgram(program.id);
         program.id = 0;
         return false;
@@ -947,38 +1018,35 @@ bool GLExecutor::useVertexArray(const ResolvedDraw& draw)
     // As long as draws use the same buffer, the default one does not need any call.
     if (!_hasVertexArrays || (_current.layoutId == layout.id && _current.layoutBuffer == command.vertexBuffer))
         return false;
-    for (const auto& known : buffer.vertexArrays)
+    const auto known = std::find_if(buffer.vertexArrays.begin(), buffer.vertexArrays.end(), [&](const GLVertexArray& vertexArray) { return vertexArray.layoutId == layout.id; });
+    if (known == buffer.vertexArrays.end())
     {
-        if (known.layoutId == layout.id && known.indexBuffer == command.indexBuffer)
-        {
-            bindVertexArray(known.id);
-            return true;
-        }
-    }
-    // Many buffers are only drawn once.
-    if (buffer.layoutId != layout.id)
-    {
-        buffer.layoutId = layout.id;
+        // Many buffers are only drawn once.
+        buffer.vertexArrays.push_back({layout.id});
         return false;
     }
 
-    // One is the rule. There are more if the same vertices are drawn with other indices, which may be new ones every frame.
-    if (buffer.vertexArrays.size() == MAX_VERTEX_ARRAYS)
+    if (known->id)
     {
-        deleteVertexArray(buffer.vertexArrays.front());
-        buffer.vertexArrays.erase(buffer.vertexArrays.begin());
+        bindVertexArray(known->id);
     }
-    GLVertexArray created{layout.id, command.indexBuffer, 0};
-    glGenVertexArrays(1, &created.id);
-    bindVertexArray(created.id);
-    bindBuffer(GL_ARRAY_BUFFER, buffer.id);
-    const uint32_t used = specifyAttributes(layout);
-    for (uint32_t index = 0; index < MAX_VERTEX_ATTRIBUTES; ++index)
-        if (used & (1u << index))
-            glEnableVertexAttribArray(index);
-    if (draw.indexBuffer)
+    else
+    {
+        glGenVertexArrays(1, &known->id);
+        bindVertexArray(known->id);
+        bindBuffer(GL_ARRAY_BUFFER, buffer.id);
+        const uint32_t used = specifyAttributes(layout);
+        for (uint32_t index = 0; index < MAX_VERTEX_ATTRIBUTES; ++index)
+            if (used & (1u << index))
+                glEnableVertexAttribArray(index);
+    }
+    // The same vertices can be drawn with any number of index buffers, a model has one for every part. Changing it takes one
+    // call, as binding another vertex array would.
+    if (draw.indexBuffer && known->indexBuffer != draw.indexBuffer->serial)
+    {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, draw.indexBuffer->id); // Not bindBuffer(), which is about the default one.
-    buffer.vertexArrays.push_back(created);
+        known->indexBuffer = draw.indexBuffer->serial;
+    }
     return true;
 }
 

@@ -7,6 +7,15 @@ else()
     set(CC_ENABLE_VULKAN OFF)
 endif()
 
+# A game can also set it before it includes the engine.
+if(NOT DEFINED CC_SHADER_PRECISION)
+    set(CC_SHADER_PRECISION highp CACHE STRING "Precision of the fragment shaders of the engine on phones, highp or mediump. See cocos/renderer/ccShaders.h")
+    set_property(CACHE CC_SHADER_PRECISION PROPERTY STRINGS highp mediump)
+endif()
+if(NOT CC_SHADER_PRECISION MATCHES "^(highp|mediump)$")
+    message(FATAL_ERROR "CC_SHADER_PRECISION is '${CC_SHADER_PRECISION}', but it can only be highp or mediump. See cocos/renderer/ccShaders.h.")
+endif()
+
 # Finds the tool that belongs to these sources: one that was built before if it fits, otherwise it is built once.
 function(cocos_find_ccshader output)
     get_property(known GLOBAL PROPERTY COCOS_CCSHADER)
@@ -66,7 +75,7 @@ function(cocos_build_engine_shaders sources folder)
     set(generated ${CMAKE_BINARY_DIR}/generated)
     file(GLOB shaders CONFIGURE_DEPENDS ${COCOS2DX_ROOT_PATH}/cocos/renderer/shaders/*)
     add_custom_command(OUTPUT ${generated}/EngineShadersVulkan.inl
-        COMMAND ${tool} build --platform ${COCOS_SHADER_PLATFORM} --engine ${COCOS_ENGINE_SHADERS} --out ${generated}/EngineShadersVulkan.inl
+        COMMAND ${tool} build --platform ${COCOS_SHADER_PLATFORM} --precision ${CC_SHADER_PRECISION} --engine ${COCOS_ENGINE_SHADERS} --out ${generated}/EngineShadersVulkan.inl
         DEPENDS ${shaders} ${tool}
         COMMENT "Building the shaders of the engine for Vulkan" VERBATIM)
     set(${sources} ${generated}/EngineShadersVulkan.inl PARENT_SCOPE)
@@ -83,7 +92,7 @@ function(cocos_build_shaders cocos_target)
     cmake_parse_arguments(opt "" "OUTPUT" "FOLDERS" ${ARGN})
     cocos_find_ccshader(tool)
     add_custom_target(SHADERS-${cocos_target} ALL
-        COMMAND ${tool} build --platform ${COCOS_SHADER_PLATFORM} --engine ${COCOS_ENGINE_SHADERS}
+        COMMAND ${tool} build --platform ${COCOS_SHADER_PLATFORM} --precision ${CC_SHADER_PRECISION} --engine ${COCOS_ENGINE_SHADERS}
             --cache ${CMAKE_CURRENT_BINARY_DIR}/ccshader-cache --out ${opt_OUTPUT}/shaders-${COCOS_SHADER_PLATFORM}.ccsl ${opt_FOLDERS}
         COMMENT "Building the shaders of ${cocos_target} for Vulkan" VERBATIM)
     set_target_properties(SHADERS-${cocos_target} PROPERTIES FOLDER Utils)

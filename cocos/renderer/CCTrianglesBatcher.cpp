@@ -408,7 +408,6 @@ TrianglesBatcher::Run TrianglesBatcher::findRun(size_t first, bool mixesBlending
     const auto& blend = _batches[first].command->getPipelineDescriptor().blendDescriptor;
     const auto isUsual = [](const backend::BlendDescriptor& other) { return isSameBlend(other, PREMULTIPLIED) || isSameBlend(other, NON_PREMULTIPLIED); };
     const bool canMix = mixesBlending && isUsual(blend);
-    const backend::BlendDescriptor* lastBlend = &blend;
     bool hasPremultiplied = false, hasPlainImages = false;
     std::array<backend::TextureBackend*, MAX_MERGED_TEXTURES> textures;
     auto texturesEnd = textures.begin();
@@ -438,8 +437,6 @@ TrianglesBatcher::Run TrianglesBatcher::findRun(size_t first, bool mixesBlending
         }
         batch.textureSlot = static_cast<unsigned int>(slot - textures.begin());
         run.vertexCount += batch.vertexCount;
-        run.blendChanges += !isSameBlend(batchBlend, *lastBlend);
-        lastBlend = &batchBlend;
         if (batch.hasText)
         {
             run.firstText = std::min(run.firstText, run.end);
@@ -451,32 +448,35 @@ TrianglesBatcher::Run TrianglesBatcher::findRun(size_t first, bool mixesBlending
 
 unsigned int TrianglesBatcher::mergeBatches(bool isAlphaUsed)
 {
-    // Saving a few draw calls is not worth the more expensive shader, and neither are batches that are big already.
-    static const size_t MIN_MERGED_BATCHES = MAX_MERGED_TEXTURES;
+    // The vertices of merged batches are bigger and take longer to draw. That is only worth it if there are not too many of
+    // them for every draw call that is saved. So there is at most one more draw call for so many vertices.
     static const size_t MAX_AVERAGE_VERTICES = 400;
     // Text is usually blended in another way than images. If the shader multiplies the color with the alpha, they can be
-    // drawn together. That rounds once more, as it is always the case for images, so it has to save something. It also
-    // gives the target another alpha, which nobody sees in a window.
-    static const size_t MIN_BLEND_CHANGES = 4;
+    // drawn together. That rounds once more, as it is always the case for images. It also gives the target another alpha,
+    // which nobody sees in a window.
+    const bool mixesBlending = !isAlphaUsed;
 
     const auto batchCount = _batches.size();
     const bool hasText = std::any_of(_batches.begin(), _batches.end(), [](const Batch& batch) { return batch.hasText; });
-    if (!hasText && (!_multiTextureBatching || batchCount < MIN_MERGED_BATCHES))
+    if (!hasText && (!_multiTextureBatching || batchCount < 2))
         return 0;
 
     unsigned int mergedVertices = 0;
     for (size_t first = 0; first < batchCount;)
     {
-        auto run = findRun(first, !isAlphaUsed);
-        if (run.blendChanges && run.blendChanges < MIN_BLEND_CHANGES)
-            run = findRun(first, false);
-
+        const auto run = findRun(first, mixesBlending);
         size_t begin = first, end = run.end;
-        if (end - begin < MIN_MERGED_BATCHES || run.vertexCount > (end - begin) * MAX_AVERAGE_VERTICES)
+        if (end - begin < 2 || run.vertexCount > (end - begin) * MAX_AVERAGE_VERTICES)
         {
             // Text needs the shader anyway, so what is between two texts goes along.
             begin = std::min(run.firstText, run.end);
             end = begin < run.end ? run.lastText + 1 : begin;
+            if (first < begin && begin < end)
+            {
+                // The images before the first text stay alone. Without them, more of what follows may fit together with it.
+                first = begin;
+                continue;
+            }
         }
         if (begin < end && prepareMergedProgram())
         {

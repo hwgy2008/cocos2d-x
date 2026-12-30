@@ -22,10 +22,7 @@
  THE SOFTWARE.
  ****************************************************************************/
 
-const char* spineTwoColorTint_frag = R"(
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* spineTwoColorTint_frag = CC_FRAGMENT_PRECISION R"(
 
 uniform sampler2D u_texture;
 varying vec4 v_light;

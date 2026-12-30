@@ -21,28 +21,12 @@
 
 const char* positionColorLengthTexture_vert = R"(
 
-#ifdef GL_ES
-precision lowp float;
-#endif
-
-#ifdef GL_ES
-attribute mediump vec4 a_position;
-attribute mediump vec2 a_texCoord;
-attribute mediump vec4 a_color;
-
-varying mediump vec4 v_color;
-varying mediump vec2 v_texcoord;
-
-#else
-
 attribute vec4 a_position;
 attribute vec2 a_texCoord;
 attribute vec4 a_color;
 
 varying vec4 v_color;
 varying vec2 v_texcoord;
-
-#endif
 
 uniform float u_alpha;
 uniform mat4 u_MVPMatrix;

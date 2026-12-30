@@ -48,6 +48,7 @@ set(COCOS_RENDERER_HEADER
     renderer/backend/executor/ErrorLog.h
     renderer/backend/executor/PassPlanner.h
     renderer/backend/executor/RenderExecutor.h
+    renderer/backend/shader/ShaderPrecision.h
     )
 
 set(COCOS_RENDERER_SRC

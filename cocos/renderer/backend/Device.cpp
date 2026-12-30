@@ -51,6 +51,7 @@ public:
         _maxTextureSize = _caps.maxTextureSize;
         _maxTextureUnits = _caps.maxTextureUnits;
         _maxSamplesAllowed = _caps.maxSamples;
+        _glesVersion = _caps.glesVersion;
         return true;
     }
     const char* getVendor() const override { return _caps.vendor.c_str(); }

@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include "CCGL.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <android/log.h>
 
 // <EGL/egl.h> exists since android 2.3
@@ -43,9 +44,13 @@ PFNGLDELETEVERTEXARRAYSOESPROC glDeleteVertexArraysOESEXT = 0;
 #define WIDE_SCREEN_ASPECT_RATIO_ANDROID	2.0f
 
 void initExtensions() {
-     glGenVertexArraysOESEXT = (PFNGLGENVERTEXARRAYSOESPROC)eglGetProcAddress("glGenVertexArraysOES");
-     glBindVertexArrayOESEXT = (PFNGLBINDVERTEXARRAYOESPROC)eglGetProcAddress("glBindVertexArrayOES");
-     glDeleteVertexArraysOESEXT = (PFNGLDELETEVERTEXARRAYSOESPROC)eglGetProcAddress("glDeleteVertexArraysOES");
+     // OpenGL ES 3 has the same functions without the extension, and a driver does not have to offer both. Whether there are any is
+     // decided by GLExecutor::queryCaps(): eglGetProcAddress can return a function that does nothing.
+     auto extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+     const bool hasExtension = extensions && strstr(extensions, "GL_OES_vertex_array_object");
+     glGenVertexArraysOESEXT = (PFNGLGENVERTEXARRAYSOESPROC)eglGetProcAddress(hasExtension ? "glGenVertexArraysOES" : "glGenVertexArrays");
+     glBindVertexArrayOESEXT = (PFNGLBINDVERTEXARRAYOESPROC)eglGetProcAddress(hasExtension ? "glBindVertexArrayOES" : "glBindVertexArray");
+     glDeleteVertexArraysOESEXT = (PFNGLDELETEVERTEXARRAYSOESPROC)eglGetProcAddress(hasExtension ? "glDeleteVertexArraysOES" : "glDeleteVertexArrays");
 }
 
 NS_CC_BEGIN

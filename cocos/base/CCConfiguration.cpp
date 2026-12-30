@@ -114,6 +114,7 @@ void Configuration::gatherGPUInfo()
     _valueDict["vendor"] = Value(_deviceInfo->getVendor());
     _valueDict["renderer"] = Value(_deviceInfo->getRenderer());
     _valueDict["version"] = Value(_deviceInfo->getVersion());
+    _valueDict["gles_version"] = Value(getGLESVersion());
     
     _valueDict["max_texture_size"] = Value(_deviceInfo->getMaxTextureSize());
     _valueDict["max_vertex_attributes"] = Value(_deviceInfo->getMaxAttributes());
@@ -192,6 +193,11 @@ int Configuration::getMaxTextureSize() const
 {
     auto _deviceInfo = backend::Device::getInstance()->getDeviceInfo();
     return _deviceInfo->getMaxTextureSize();
+}
+
+int Configuration::getGLESVersion() const
+{
+    return backend::Device::getInstance()->getDeviceInfo()->getGLESVersion();
 }
 
 int Configuration::getMaxModelviewStackDepth() const

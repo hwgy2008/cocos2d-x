@@ -37,6 +37,8 @@
 #endif
 #if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
 #include <EGL/egl.h>
+#include <unistd.h>
+#include "platform/android/jni/JniHelper.h"
 #if __has_include("renderer/backend/SurfaceHost.h")
 #include "platform/android/CCWindowSurface-android.h"
 #endif
@@ -449,7 +451,8 @@ Scene* tileMap()
     auto scene = Scene::create();
     auto map = TMXTiledMap::create("TileMaps/orthogonal-test2.tmx");
     scene->addChild(map);
-    map->runAction(RepeatForever::create(MoveBy::create(1.0f, Vec2(-60.0f, -30.0f))));
+    // There and back, or nothing is left on the screen after a while.
+    map->runAction(RepeatForever::create(Sequence::create(MoveBy::create(6.0f, Vec2(-360.0f, -180.0f)), MoveBy::create(6.0f, Vec2(360.0f, 180.0f)), nullptr)));
     return scene;
 }
 
@@ -546,6 +549,27 @@ Scene* smallInterface()
     return scene;
 }
 
+// Much for both threads: every clipped list is submitted on its own, and thousands of sprites turn. Only there if CC_GOLDEN_COUNT gives the
+// number of lists, so the other cases keep their numbers.
+Scene* battle()
+{
+    const int count = atoi(GoldenRunner::option("CC_GOLDEN_COUNT", "0").c_str());
+    auto scene = uiClipping(ui::Layout::ClippingType::SCISSOR, count);
+    std::mt19937 random(1);
+    const auto next = [&random] { return random() / 4294967296.0f; };
+    const auto size = Director::getInstance()->getWinSize();
+    for (int i = 0; i < 32 * count; ++i)
+    {
+        auto sprite = Sprite::create(i % 2 ? "Images/grossini_dance_01.png" : "Images/grossini_dance_05.png");
+        sprite->setScale((next() * 0.75f + 0.25f) * 0.08f);
+        const float x = next(), y = next();
+        sprite->setPosition(x * size.width, y * size.height);
+        sprite->runAction(RepeatForever::create(RotateBy::create(1, 45)));
+        scene->addChild(sprite);
+    }
+    return scene;
+}
+
 struct Workload
 {
     const char* name;
@@ -554,7 +578,7 @@ struct Workload
 
 const std::vector<Workload>& workloads()
 {
-    static const std::vector<Workload> list = {
+    static std::vector<Workload> list = {
         {"SpritesBatched", spritesBatched},
         {"SpritesUnbatched", spritesUnbatched},
         {"LabelsStatic", labelsStatic},
@@ -572,6 +596,8 @@ const std::vector<Workload>& workloads()
         {"UIListGrouped", [] { return uiList(true); }},
         {"Streaming", streaming},
     };
+    if (GoldenRunner::option("CC_GOLDEN_COUNT", "0") != "0" && std::string(list.back().name) != "Battle")
+        list.push_back({"Battle", battle});
     return list;
 }
 
@@ -992,6 +1018,13 @@ public:
             return times[times.size() / 2];
         };
 
+        if (GoldenRunner::option("CC_GOLDEN_PACED", "0") != "0")
+        {
+            frameTime(atoi(GoldenRunner::option("CC_GOLDEN_COUNT", "10000").c_str()));
+            runPaced(index, name);
+            return;
+        }
+
         if (GoldenRunner::option("CC_GOLDEN_CURVE", "0") == "1")
         {
             // For a chart: how long a frame lasts with so many. The average, because with vertical sync frames can take one and two refreshes in turn.
@@ -1098,10 +1131,46 @@ private:
         image->release();
     }
 
+    // For measuring power: the same work in the same time, 60 frames per second, no matter how fast it could be.
+    bool runPaced(int index, const std::string& name)
+    {
+        using Clock = std::chrono::steady_clock;
+        const auto pacedFrames = atoi(GoldenRunner::option("CC_GOLDEN_PACED", "0").c_str());
+        if (!pacedFrames)
+            return false;
+        auto next = Clock::now();
+        int late = 0;
+        const auto run = [&](int count) {
+            for (int i = 0; i < count; ++i)
+            {
+                runFrame();
+                next += std::chrono::microseconds(16667);
+                const auto now = Clock::now();
+                if (now > next)
+                {
+                    ++late;
+                    next = now;
+                }
+                std::this_thread::sleep_until(next);
+            }
+        };
+        run(180);
+        late = 0;
+        log("paced begin %d %s\n", index, name.c_str());
+        const double cpuBegin = processCpuTime();
+        const auto begin = Clock::now();
+        run(pacedFrames);
+        const double seconds = std::chrono::duration<double>(Clock::now() - begin).count();
+        log("paced end %d %s process-cpu avg=%.0f us late=%d fps=%.1f\n", index, name.c_str(), (processCpuTime() - cpuBegin) / pacedFrames, late, pacedFrames / seconds);
+        return true;
+    }
+
     void measure(int index, const std::string& name)
     {
         using Clock = std::chrono::steady_clock;
         runFrames(60);
+        if (runPaced(index, name))
+            return;
         measureSwapBuffers();
         std::vector<double> times, cpu;
         const double processBegin = processCpuTime();
@@ -1548,6 +1617,19 @@ bool GoldenRunner::captureFrame(std::vector<unsigned char>& pixels, int& width, 
 {
     return capturePixels(pixels, width, height);
 }
+
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+void GoldenRunner::runWhenVisible()
+{
+    JniHelper::callStaticVoidMethod("org/cocos2dx/cpp_tests/AppActivity", "runTestsWhenVisible");
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_cocos2dx_cpp_1tests_AppActivity_nativeRunTests(JNIEnv*, jclass)
+{
+    GoldenRunner::run();
+    _exit(0); // the Java side still runs, so static objects must not be destroyed
+}
+#endif
 
 int GoldenRunner::run()
 {

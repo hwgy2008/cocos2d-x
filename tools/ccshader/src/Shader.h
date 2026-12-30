@@ -45,6 +45,7 @@ struct ParsedStage
     std::vector<Declaration> attributes;
     std::vector<Declaration> varyings;
     std::string floatPrecision, intPrecision; ///< Empty if the source does not say.
+    bool checksForHighp = false; ///< Whether the source asks if fragment shaders have highp before it uses that.
     std::vector<std::string> extensions;
     Tokens body; ///< Everything but the declarations above.
 

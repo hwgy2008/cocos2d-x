@@ -47,6 +47,16 @@ std::string defaultPrecision(const ParsedStage& stage, bool isFloat)
     return stage.stage == Stage::VERTEX ? "highp" : "mediump";
 }
 
+/**
+ * Newer languages have no gl_FragColor, so the output is declared here and the author cannot give it a precision. It follows the default one of
+ * the shader: whoever asks for highp would otherwise still get a color that was rounded to mediump in the last step. gl_FragColor is
+ * mediump in OpenGL ES 2.0, so it is never less than that.
+ */
+std::string outputPrecision(const ParsedStage& fragment)
+{
+    return defaultPrecision(fragment, true) == "highp" ? "highp" : "mediump";
+}
+
 std::string effectivePrecision(const ParsedStage& stage, const Declaration& declaration)
 {
     const std::string type = declaration.type->name;
@@ -214,7 +224,7 @@ GeneratedText emitGlsl(const ParsedProgram& program, Stage stage, GlslVersion ve
     if (dialect.isModern)
     {
         if (!isVertex)
-            writer.line(std::string("layout(location = 0) out ") + (dialect.hasPrecision ? "mediump " : "") + "vec4 cc_FragColor;");
+            writer.line("layout(location = 0) out " + (dialect.hasPrecision ? outputPrecision(source) + ' ' : "") + "vec4 cc_FragColor;");
         names.insert({{"texture2D", "texture"}, {"textureCube", "texture"}, {"texture2DProj", "textureProj"}, {"texture2DLod", "textureLod"}, {"textureCubeLod", "textureLod"},
             {"texture2DProjLod", "textureProjLod"}, {"texture2DLodEXT", "textureLod"}, {"textureCubeLodEXT", "textureLod"}, {"gl_FragColor", "cc_FragColor"}});
     }

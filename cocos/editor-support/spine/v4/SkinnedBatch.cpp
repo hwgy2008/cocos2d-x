@@ -1,6 +1,7 @@
 #include <spine/v4/SkinnedBatch.h>
 
 #include "renderer/backend/Device.h"
+#include "renderer/ccShaders.h"
 
 #include <spine/Bone.h>
 #include <spine/Skeleton.h>
@@ -38,15 +39,9 @@ uniform vec4 u_lights[MAX_PARTS];
 uniform vec4 u_darks[MAX_PARTS];
 #endif
 
-#ifdef GL_ES
-varying lowp vec4 v_light;
-varying lowp vec4 v_dark;
-varying mediump vec2 v_texCoord;
-#else
 varying vec4 v_light;
 varying vec4 v_dark;
 varying vec2 v_texCoord;
-#endif
 
 vec2 transform(vec4 influence)
 {
@@ -70,15 +65,9 @@ void main()
 }
 )";
 
-		const char *FRAGMENT_SHADER = R"(
-#ifdef GL_ES
-precision mediump float;
-varying lowp vec4 v_light;
-varying lowp vec4 v_dark;
-#else
+		const char *FRAGMENT_SHADER = CC_FRAGMENT_PRECISION R"(
 varying vec4 v_light;
 varying vec4 v_dark;
-#endif
 varying vec2 v_texCoord;
 uniform sampler2D u_texture;
 

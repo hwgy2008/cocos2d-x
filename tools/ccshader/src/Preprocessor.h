@@ -3,6 +3,7 @@
 #include "Diagnostics.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@ struct PreprocessedSource
 {
     Tokens tokens;
     std::vector<std::string> extensions; ///< "#extension" lines, only meaningful for OpenGL ES 2.0.
+    std::set<std::string> conditionNames; ///< Every name in a condition that was evaluated, whether it is defined or not.
 };
 
 /** Resolves conditions and macros without parameters. Tokens keep their line, so later messages point to the file. */

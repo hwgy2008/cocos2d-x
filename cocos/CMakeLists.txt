@@ -117,6 +117,10 @@ if(CC_ENABLE_VULKAN)
     target_include_directories(cocos2d PRIVATE ${COCOS_VULKAN_GENERATED_FOLDER})
 endif()
 
+if(NOT CC_SHADER_PRECISION STREQUAL highp) # which is the default of ccShaders.h
+    target_compile_definitions(cocos2d PUBLIC CC_SHADER_PRECISION="${CC_SHADER_PRECISION}")
+endif()
+
 if(ANDROID)
     # Reports access to data shared between threads without its lock, see renderer/backend/Macros.h.
     target_compile_definitions(cocos2d PRIVATE _LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS)

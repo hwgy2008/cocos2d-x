@@ -14,6 +14,7 @@ struct SourceFile
 {
     std::filesystem::path path;
     std::string symbol; ///< The name of the string, empty for a whole file.
+    std::string head;   ///< What CC_FRAGMENT_PRECISION puts in front of the string.
 
     bool operator==(const SourceFile&) const = default;
     bool operator<(const SourceFile& other) const { return path != other.path ? path < other.path : symbol < other.symbol; }
@@ -43,12 +44,18 @@ struct LightLimits
     bool operator==(const LightLimits&) const = default;
 };
 
+/** What CC_SHADER_PRECISION can be, see cocos/renderer/ccShaders.h. The first one is the default. */
+const std::vector<std::string>& precisionNames();
+
 /** The shaders of the engine, which are strings in C++ files. */
 class EngineShaders
 {
 public:
-    /** Reads a list of programs, see cocos/renderer/shaders/programs.txt, and the files next to it. */
-    bool load(const std::filesystem::path& list, Diagnostics& diagnostics);
+    /**
+     * Reads a list of programs, see cocos/renderer/shaders/programs.txt, and the files next to it.
+     * @param precision What the engine is built with, one of precisionNames().
+     */
+    bool load(const std::filesystem::path& list, const std::string& precision, Diagnostics& diagnostics);
     /** nullptr if there is none with this name. */
     const SourceFile* find(const std::string& symbol) const;
     const SourceFile& spriteVertex() const { return *find("positionTextureColor_vert"); }

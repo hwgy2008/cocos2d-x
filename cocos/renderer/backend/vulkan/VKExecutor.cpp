@@ -1388,6 +1388,11 @@ void VKExecutor::draw(const ResolvedDraw& draw)
         bound.indexType = indexType;
     }
     indexBuffer->lastUsed = _frames->serial();
+    // Not split on purpose, even though Adreno GPUs are slow with a single draw call in one case. Their driver decides for every render
+    // pass whether to draw tile by tile in the fast memory of the GPU or directly to the system memory, which Qualcomm calls FlexRender.
+    // Its rules are not public, but few vertices or draw calls usually lead to the latter. That suits simple content, but probably not
+    // large blended sprites that cover each other many times: 10000 of them took 24 ms with one draw call and 11 ms with three. More
+    // draw calls for everything are no solution, because they keep the GPU busy for 10 to 30 % longer with simple content.
     vk.CmdDrawIndexed(commands, draw.count, 1, command.start / indexSize, 0, 0);
 }
 

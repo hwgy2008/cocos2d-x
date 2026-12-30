@@ -23,11 +23,7 @@
  * THE SOFTWARE.
  */
 
-const char* positionTexture_frag = R"(
-
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* positionTexture_frag = CC_FRAGMENT_PRECISION R"(
 
 varying vec2 v_texCoord;
 

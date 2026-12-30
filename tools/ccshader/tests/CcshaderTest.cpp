@@ -1,5 +1,6 @@
 #include "Builder.h"
 #include "GlslEmitter.h"
+#include "ShaderPrecision.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -129,6 +130,61 @@ void testPlatformsGetTheirLanguage()
     CHECK(ios.isBuilt && contains(ios.program.fragment, "fragment main0_out main0(") && contains(ios.program.vertex, "out.gl_Position.z + out.gl_Position.w"));
 }
 
+/** How many values of a SPIR-V module may be calculated with less than 32 bits. */
+int countRelaxed(const std::string& spirv)
+{
+    const auto word = [&spirv](std::size_t index) {
+        uint32_t value = 0;
+        for (int i = 3; i >= 0; --i)
+            value = value << 8 | static_cast<unsigned char>(spirv[index * 4 + i]);
+        return value;
+    };
+    constexpr uint32_t DECORATE = 71, MEMBER_DECORATE = 72, RELAXED_PRECISION = 0;
+    int count = 0;
+    // Five words of header, then instructions that start with their length and their code.
+    for (std::size_t i = 5; i < spirv.size() / 4 && word(i) >> 16; i += word(i) >> 16)
+    {
+        const auto code = word(i) & 0xffff;
+        count += (code == DECORATE && word(i + 2) == RELAXED_PRECISION) || (code == MEMBER_DECORATE && word(i + 3) == RELAXED_PRECISION);
+    }
+    return count;
+}
+
+/** Vulkan gets the precision the author asked for, neither more nor less. That includes the output, which only the tool declares. */
+void testPrecisionIsWhatTheAuthorWrote()
+{
+    const std::string body = "varying vec2 v_texCoord;\nuniform sampler2D u_texture;\nuniform vec4 u_color;\nvoid main()\n{\n    gl_FragColor = texture2D(u_texture, v_texCoord) * u_color;\n}\n";
+    const std::string checked = "#ifdef GL_ES\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n#endif\n";
+    const auto relaxed = [&body](const std::string& precision, const std::string& platform) {
+        const auto result = build(precision + body, {}, platform);
+        CHECK(result.isBuilt && !result.program.fragment.empty());
+        return countRelaxed(result.program.fragment);
+    };
+    CHECK(relaxed("precision highp float;\n", "android-vulkan") == 0);
+    CHECK(relaxed(checked, "android-vulkan") == 0);
+    CHECK(relaxed("precision mediump float;\n", "android-vulkan") > 0);
+    CHECK(relaxed("precision lowp float;\n", "android-vulkan") > 0);
+    CHECK(relaxed("", "android-vulkan") > 0); // the engine puts mediump in front of it for OpenGL ES
+    CHECK(relaxed("precision lowp float;\n", "windows-vulkan") == 0);
+
+    // A lowp shader still has a mediump output as in OpenGL ES 2.0. A single highp variable does not change the output.
+    const auto output = [&body](const std::string& precision, GlslVersion version) {
+        Diagnostics diagnostics;
+        return emitGlsl(parseProgram({"a.vert", VERTEX}, {"a.frag", precision + body}, {}, diagnostics), Stage::FRAGMENT, version).text;
+    };
+    for (const auto version : {GlslVersion::GLSL_450_VULKAN_MOBILE, GlslVersion::ESSL_300})
+    {
+        CHECK(contains(output("precision highp float;\n", version), "out highp vec4 cc_FragColor;"));
+        CHECK(contains(output("precision mediump float;\n", version), "out mediump vec4 cc_FragColor;"));
+        CHECK(contains(output("precision lowp float;\n", version), "out mediump vec4 cc_FragColor;"));
+        CHECK(contains(output("precision mediump float;\nuniform highp float u_time;\n", version), "out mediump vec4 cc_FragColor;"));
+    }
+    CHECK(contains(output("precision highp float;\n", GlslVersion::GLSL_450_VULKAN), "out vec4 cc_FragColor;"));
+
+    // Devices without highp get what the shader has for them.
+    CHECK(contains(build(checked + body, {}, "android").program.fragment, "precision mediump float;"));
+}
+
 void testUniformsHaveStd140Offsets()
 {
     const auto result = build("uniform float u_a;\nuniform vec3 u_b;\nuniform float u_c;\nuniform float u_d[2];\nuniform vec2 u_e;\nuniform mat3 u_f;\nuniform float u_g;\nuniform sampler2D u_s, u_t;\nvoid main() { gl_FragColor = vec4(u_a); }\n");
@@ -170,6 +226,15 @@ void testWarningsForOldDevices()
     CHECK(result.reports("a.frag", 0, "highp"));
     CHECK(result.reports("a.frag", 7, "constant limits"));
     CHECK(result.diagnostics.list().size() == 3);
+
+    // highp is fine if the shader checks that it exists, no matter how. An unrelated condition is no check.
+    const std::string rest = "\nprecision highp float;\n#endif\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    for (const auto& platform : {"android", "android-vulkan"})
+    {
+        for (const auto& question : {"#ifdef GL_FRAGMENT_PRECISION_HIGH", "#if defined(GL_FRAGMENT_PRECISION_HIGH)", "#if defined GL_FRAGMENT_PRECISION_HIGH && 1", "#ifndef GL_FRAGMENT_PRECISION_HIGH\n#else"})
+            CHECK(build(question + rest, {}, platform).diagnostics.list().empty());
+        CHECK(build("#ifdef GL_ES" + rest, {}, platform).reports("a.frag", 0, "GL_FRAGMENT_PRECISION_HIGH"));
+    }
 }
 
 void testPackageSurvivesDamage()
@@ -240,7 +305,7 @@ void testProgramsAreFound()
     folder.write("res/c.material", "material c\n{\n    technique t\n    {\n        pass 0\n        {\n            shader\n            {\n                defines = LIGHTS 2;NAMED\n                vertexShader = b.vert\n                fragmentShader = a.frag\n            }\n        }\n    }\n}\n");
     Diagnostics diagnostics;
     EngineShaders engine;
-    CHECK(engine.load(folder.path / "engine/programs.txt", diagnostics));
+    CHECK(engine.load(folder.path / "engine/programs.txt", "highp", diagnostics));
     const auto jobs = findJobs({folder.path / "res"}, engine, diagnostics);
     std::string names;
     for (const auto& job : jobs)
@@ -277,6 +342,40 @@ void testProgramsAreFound()
     CHECK(readSource(lit[0].vertex, text) && std::count(text.begin(), text.begin() + text.find("a_position"), '\n') == 12);
     BuildStatistics fourth;
     CHECK(buildPackage(all, options, fourth, diagnostics).programs.size() == 2 && !diagnostics.hasErrors());
+}
+
+/** The compiler puts CC_FRAGMENT_PRECISION in front of a shader. The tool only reads the file, but has to get the same text. */
+void testEngineShadersHaveTheChosenPrecision()
+{
+    Folder folder;
+    const std::string body = "\nuniform vec4 u_color;\nvoid main()\n{\n    gl_FragColor = u_color * 0.5;\n}\n", license(20, '\n');
+    const std::string fixed = "\n#ifdef GL_ES\nprecision highp float;\n#endif" + body;
+    folder.write("a.vert", license + "const char* positionTextureColor_vert = R\"(" + VERTEX + ")\";\n");
+    folder.write("b.frag", license + "const char* chosen_frag = CC_FRAGMENT_PRECISION R\"(" + body + ")\";\n\nconst char* fixed_frag = R\"(" + fixed + ")\";\n");
+    folder.write("programs.txt", "positionTextureColor_vert chosen_frag\npositionTextureColor_vert fixed_frag\n");
+    CHECK(precisionNames().size() == 2 && precisionNames().front() == "highp");
+    for (const auto& precision : precisionNames())
+    {
+        const bool isHighp = precision == "highp";
+        Diagnostics diagnostics;
+        BuildStatistics statistics;
+        EngineShaders engine;
+        CHECK(engine.load(folder.path / "programs.txt", precision, diagnostics));
+        const auto jobs = engine.jobs({}, false);
+        const auto programs = buildPackage(jobs, {"android-vulkan", {}}, statistics, diagnostics).programs;
+        CHECK(programs.size() == 2 && !diagnostics.hasErrors());
+        if (programs.size() != 2)
+            continue;
+        CHECK((countRelaxed(programs[0].fragment) == 0) == isHighp);
+        CHECK(countRelaxed(programs[1].fragment) == 0);
+        CHECK(programs[0].key == makeProgramKey(VERTEX, (isHighp ? CC_PRECISION_STATEMENT("highp") : CC_PRECISION_STATEMENT("mediump")) + body));
+        CHECK(programs[1].key == makeProgramKey(VERTEX, fixed));
+
+        // Messages still name the line of the C++ file.
+        std::string text;
+        CHECK(readSource(jobs[0].fragment, text) && std::count(text.begin(), text.begin() + text.find("u_color"), '\n') == 21);
+        CHECK(readSource(jobs[1].fragment, text) && std::count(text.begin(), text.begin() + text.find("precision"), '\n') == 30);
+    }
 }
 
 /** The game asks for a program with the text it has in memory, which does not have to look like the file. */
@@ -332,6 +431,7 @@ int main()
         {"lines survive macros and continuations", testLinesSurviveMacrosAndContinuations},
         {"conditions", testConditions},
         {"platforms get their language", testPlatformsGetTheirLanguage},
+        {"precision is what the author wrote", testPrecisionIsWhatTheAuthorWrote},
         {"uniforms have std140 offsets", testUniformsHaveStd140Offsets},
         {"uniform of both stages", testUniformOfBothStages},
         {"names that became reserved", testNamesThatBecameReserved},
@@ -339,6 +439,7 @@ int main()
         {"rules of OpenGL ES", testRulesOfOpenGLES},
         {"package survives damage", testPackageSurvivesDamage},
         {"programs are found", testProgramsAreFound},
+        {"engine shaders have the chosen precision", testEngineShadersHaveTheChosenPrecision},
         {"keys only depend on the meaning", testKeysOnlyDependOnTheMeaning},
         {"Vulkan makes up for its differences", testVulkanMakesUpForItsDifferences},
         {"unused declarations are marked", testUnusedDeclarationsAreMarked}};

@@ -26,11 +26,7 @@ const char* position_vert = R"(
 
 attribute vec4 a_position;
 
-#ifdef GL_ES
-varying lowp vec4 v_position;
-#else
 varying vec4 v_position;
-#endif
 
 uniform mat4 u_MVPMatrix;
 

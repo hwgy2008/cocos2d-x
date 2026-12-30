@@ -23,13 +23,9 @@
  ****************************************************************************/
  
 
-const char* CC3D_color_frag = R"(
+const char* CC3D_color_frag = CC_FRAGMENT_PRECISION R"(
 
-#ifdef GL_ES
-varying lowp vec4 DestinationColor;
-#else
 varying vec4 DestinationColor;
-#endif
 uniform vec4 u_color;
 
 void main(void)

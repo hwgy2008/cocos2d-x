@@ -23,11 +23,7 @@
  * THE SOFTWARE.
  */
 
-const char* positionTextureUColor_frag = R"(
-
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* positionTextureUColor_frag = CC_FRAGMENT_PRECISION R"(
 
 uniform vec4 u_color;
 uniform sampler2D u_texture;

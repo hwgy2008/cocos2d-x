@@ -51,6 +51,7 @@
 #include "2d/CCFastTMXLayer.h"
 #include "2d/CCFastTMXTiledMap.h"
 #include "2d/CCRenderTexture.h"
+#include "base/CCConfiguration.h"
 #include "base/CCEventDispatcher.h"
 #include "base/CCEventListenerKeyboard.h"
 #include "base/CCEventListenerMouse.h"
@@ -7581,14 +7582,108 @@ static int tolua_cocos2d_utils_findChild(lua_State* tolua_S)
 #endif
 }
 
+static int tolua_cocos2d_Configuration_getInstance(lua_State* tolua_S)
+{
+#if COCOS2D_DEBUG >= 1
+    tolua_Error tolua_err;
+    if (!tolua_isusertable(tolua_S, 1, "cc.Configuration", 0, &tolua_err))
+        goto tolua_lerror;
+    else
+#endif
+    {
+        object_to_luaval<Configuration>(tolua_S, "cc.Configuration", Configuration::getInstance());
+        return 1;
+    }
+#if COCOS2D_DEBUG >= 1
+tolua_lerror:
+    tolua_error(tolua_S, "#ferror in function 'tolua_cocos2d_Configuration_getInstance'.", &tolua_err);
+    return 0;
+#endif
+}
+
+// getValue(key, defaultValue): without a default value, nil is returned for a key that does not exist.
+static int tolua_cocos2d_Configuration_getValue(lua_State* tolua_S)
+{
+#if COCOS2D_DEBUG >= 1
+    tolua_Error tolua_err;
+    if (!tolua_isusertype(tolua_S, 1, "cc.Configuration", 0, &tolua_err) ||
+        !tolua_isstring(tolua_S, 2, 0, &tolua_err)
+        )
+        goto tolua_lerror;
+    else
+#endif
+    {
+        auto self = static_cast<Configuration*>(tolua_tousertype(tolua_S, 1, nullptr));
+        const auto& value = self->getValue(tolua_tocppstring(tolua_S, 2, ""));
+        if (value.isNull())
+            lua_settop(tolua_S, 3);
+        else
+            ccvalue_to_luaval(tolua_S, value);
+        return 1;
+    }
+#if COCOS2D_DEBUG >= 1
+tolua_lerror:
+    tolua_error(tolua_S, "#ferror in function 'tolua_cocos2d_Configuration_getValue'.", &tolua_err);
+    return 0;
+#endif
+}
+
+static int tolua_cocos2d_Configuration_getInfo(lua_State* tolua_S)
+{
+#if COCOS2D_DEBUG >= 1
+    tolua_Error tolua_err;
+    if (!tolua_isusertype(tolua_S, 1, "cc.Configuration", 0, &tolua_err))
+        goto tolua_lerror;
+    else
+#endif
+    {
+        auto self = static_cast<Configuration*>(tolua_tousertype(tolua_S, 1, nullptr));
+        lua_pushstring(tolua_S, self->getInfo().c_str());
+        return 1;
+    }
+#if COCOS2D_DEBUG >= 1
+tolua_lerror:
+    tolua_error(tolua_S, "#ferror in function 'tolua_cocos2d_Configuration_getInfo'.", &tolua_err);
+    return 0;
+#endif
+}
+
+static int tolua_cocos2d_Configuration_getGLESVersion(lua_State* tolua_S)
+{
+#if COCOS2D_DEBUG >= 1
+    tolua_Error tolua_err;
+    if (!tolua_isusertype(tolua_S, 1, "cc.Configuration", 0, &tolua_err))
+        goto tolua_lerror;
+    else
+#endif
+    {
+        auto self = static_cast<Configuration*>(tolua_tousertype(tolua_S, 1, nullptr));
+        lua_pushinteger(tolua_S, self->getGLESVersion());
+        return 1;
+    }
+#if COCOS2D_DEBUG >= 1
+tolua_lerror:
+    tolua_error(tolua_S, "#ferror in function 'tolua_cocos2d_Configuration_getGLESVersion'.", &tolua_err);
+    return 0;
+#endif
+}
+
 int register_all_cocos2dx_module_manual(lua_State* tolua_S)
 {
     if (nullptr == tolua_S)
         return 0;
 
     tolua_open(tolua_S);
+    tolua_usertype(tolua_S, "cc.Configuration");
     tolua_module(tolua_S, "cc", 0);
     tolua_beginmodule(tolua_S, "cc");
+        tolua_cclass(tolua_S, "Configuration", "cc.Configuration", "cc.Ref", nullptr);
+        tolua_beginmodule(tolua_S, "Configuration");
+            tolua_function(tolua_S, "getInstance", tolua_cocos2d_Configuration_getInstance);
+            tolua_function(tolua_S, "getValue", tolua_cocos2d_Configuration_getValue);
+            tolua_function(tolua_S, "getInfo", tolua_cocos2d_Configuration_getInfo);
+            tolua_function(tolua_S, "getGLESVersion", tolua_cocos2d_Configuration_getGLESVersion);
+        tolua_endmodule(tolua_S);
         tolua_module(tolua_S, "utils", 0);
         tolua_beginmodule(tolua_S,"utils");
             tolua_function(tolua_S, "captureScreen", tolua_cocos2d_utils_captureScreen);

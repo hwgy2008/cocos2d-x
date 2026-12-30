@@ -35,6 +35,7 @@ CC_BACKEND_BEGIN
 struct DeviceCaps
 {
     std::string vendor, renderer, version, extensions;
+    int glesVersion = 0; ///< See DeviceInfo::getGLESVersion().
     int maxVertexAttributes = 0;
     int maxTextureSize = 0;
     int maxTextureUnits = 0;

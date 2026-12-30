@@ -80,6 +80,13 @@ public:
      */
 	int getMaxModelviewStackDepth() const;
 
+    /** The version of OpenGL ES that is used. Android uses the newest one the device has, from 3.2 down to 2.0.
+     * getValue("gles_version") returns the same.
+     *
+     * @return 10 * major + minor, for example 32 for OpenGL ES 3.2. 0 if the engine draws with OpenGL, Vulkan or Metal.
+     */
+    int getGLESVersion() const;
+
     /** Returns the maximum texture units.
      *
      * @return The maximum texture units.

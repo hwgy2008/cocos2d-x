@@ -31,12 +31,15 @@ struct Platform
 
 const std::vector<Platform>& platforms()
 {
+    // Devices with OpenGL ES define GL_FRAGMENT_PRECISION_HIGH if their fragment shaders have highp. Vulkan always has it. Without the macro a
+    // shader that checks it would get less precision there than with OpenGL ES on the same device, and other colors.
+    // "android" does not define it, because its result has to work on devices without highp, too.
     static const std::vector<Platform> PLATFORMS = {
         {"windows", {}, GlslVersion::GLSL_330, Platform::Output::GLSL},
         {"windows-vulkan", {}, GlslVersion::GLSL_450_VULKAN, Platform::Output::SPIRV},
         {"linux", {}, GlslVersion::GLSL_330, Platform::Output::GLSL},
         {"android", {{"GL_ES", "1"}}, GlslVersion::ESSL_100, Platform::Output::GLSL},
-        {"android-vulkan", {{"GL_ES", "1"}}, GlslVersion::GLSL_450_VULKAN_MOBILE, Platform::Output::SPIRV},
+        {"android-vulkan", {{"GL_ES", "1"}, {"GL_FRAGMENT_PRECISION_HIGH", "1"}}, GlslVersion::GLSL_450_VULKAN_MOBILE, Platform::Output::SPIRV},
         {"ios", {{"METAL", ""}}, GlslVersion::GLSL_450, Platform::Output::METAL},
         {"mac", {{"METAL", ""}}, GlslVersion::GLSL_450, Platform::Output::METAL}};
     return PLATFORMS;

@@ -33,6 +33,7 @@ public:
         auto preprocessed = preprocess(source.file, source.text, macros, diagnostics);
         _tokens = std::move(preprocessed.tokens);
         _result.extensions = std::move(preprocessed.extensions);
+        _result.checksForHighp = preprocessed.conditionNames.count("GL_FRAGMENT_PRECISION_HIGH") != 0;
     }
 
     ParsedStage run()
@@ -361,8 +362,9 @@ void checkBaseLevel(const ParsedProgram& program, Diagnostics& diagnostics)
     limit(program.vertex.file, "attributes", countVectors(program.vertex.attributes), MAX_ATTRIBUTES);
     limit(program.fragment.file, "textures", static_cast<uint32_t>(program.samplers.size()), MAX_TEXTURES);
 
-    if (program.fragment.floatPrecision == "highp")
-        diagnostics.warning(program.fragment.file, 0, "asks for highp by default, which not every OpenGL ES 2.0 device has in fragment shaders and which costs time on every pixel");
+    // highp itself is fine, it is the only precision that is the same with every backend. Without the check the shader does not compile on some devices.
+    if (program.fragment.floatPrecision == "highp" && !program.fragment.checksForHighp)
+        diagnostics.warning(program.fragment.file, 0, "asks for highp by default without checking GL_FRAGMENT_PRECISION_HIGH, but not every OpenGL ES 2.0 device has it in fragment shaders");
     for (const auto stage : {&program.vertex, &program.fragment})
     {
         checkLoops(*stage, diagnostics);

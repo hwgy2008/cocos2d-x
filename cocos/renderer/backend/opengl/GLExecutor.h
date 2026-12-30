@@ -34,18 +34,18 @@ CC_BACKEND_BEGIN
 /** Everything a draw needs from buffers, bound with one call. */
 struct GLVertexArray
 {
-    uint32_t layoutId;
-    BufferHandle indexBuffer; ///< Not valid if draws do not use indices.
-    GLuint id;
+    uint32_t layoutId = 0;
+    GLuint id = 0;            ///< 0 if the buffer was drawn with this layout only once.
+    uint32_t indexBuffer = 0; ///< The serial of the one that is bound to it.
 };
 
 struct GLBuffer : CommonBuffer
 {
     GLuint id = 0;
+    uint32_t serial = 0; ///< Unique, unlike the id and the handle, which can both be used again.
     GLenum target = 0;
     GLenum usage = 0;
-    uint32_t layoutId = 0; ///< The last layout it was drawn with without a vertex array.
-    std::vector<GLVertexArray> vertexArrays; ///< Created when it is drawn with the same layout again.
+    std::vector<GLVertexArray> vertexArrays; ///< One for every layout it is drawn with.
 };
 
 struct GLTexture : CommonTexture
@@ -108,8 +108,6 @@ public:
 
 private:
     friend CommonExecutor;
-
-    static constexpr std::size_t MAX_VERTEX_ARRAYS = 4; ///< For one vertex buffer.
 
     struct FramebufferKey
     {
@@ -181,19 +179,22 @@ private:
     /** 0 if the device cannot draw to these textures. */
     GLuint framebufferFor(const PassTarget& target, const GLTexture* color, const GLTexture* depthStencil);
     void forgetFramebuffers(TextureHandle texture);
-    GLuint compileShader(GLenum stage, const std::string& source, std::string& log);
+    /** `hasHighpOutput` only matters for OpenGL ES, see toDriverSource(). Both stages of a program need the same value. */
+    GLuint compileShader(GLenum stage, const std::string& source, bool hasHighpOutput, std::string& log);
     bool link(GLProgram& program, const ProgramSource& source, const ProgramReflection* known, ProgramReflection& reflection);
+    bool link(GLProgram& program, const ProgramSource& source, bool hasHighpOutput, const ProgramReflection* known, std::string& log);
     /** `known` is what the main thread already knows about the program, from before the context was lost. */
     void reflect(GLProgram& program, const ProgramReflection* known, ProgramReflection& reflection);
 
     DeviceCaps _caps;
     GLTexture _placeholders[2]; ///< Texture 0 of each kind. It is incomplete and samples as black.
 
-    std::unordered_map<std::string, GLuint> _shaders[2]; ///< By source, so programs share identical stages.
+    std::unordered_map<std::string, GLuint> _shaders[2]; ///< By what the driver got, so programs share identical stages.
     std::vector<Framebuffer> _framebuffers;
     GLint _windowFramebuffer = 0;
     int8_t _windowDrawBufferEnabled = -1; ///< See drawToAttachments(). Belongs to the window, so it outlives other framebuffers.
     bool _hasVertexArrays = false;
+    uint32_t _createdBuffers = 0;
     bool _hasMaxLevel = false; ///< Whether GL_TEXTURE_MAX_LEVEL is known. OpenGL ES 2 does not have it.
 
     // What the context currently has. A negative capability or false "valid" flag means unknown.

@@ -25,8 +25,16 @@ THE SOFTWARE.
 package org.cocos2dx.cpp_tests;
 
 import android.os.Bundle;
+import android.widget.FrameLayout;
 
 import org.cocos2dx.lib.Cocos2dxActivity;
+import org.cocos2dx.lib.Cocos2dxGLSurfaceView;
+import org.cocos2dx.lib.Cocos2dxHelper;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
 
 public class AppActivity extends Cocos2dxActivity {
     @Override
@@ -42,6 +50,39 @@ public class AppActivity extends Cocos2dxActivity {
             return;
         }
         // DO OTHER INITIALIZATION BELOW
-        
+        useSizeForTests();
     }
+
+    // CC_GOLDEN_SIZE=<width>x<height> in the configuration of the tests. Some phones scale the window differently from one start to the
+    // next, then times and pictures cannot be compared.
+    private void useSizeForTests() {
+        final String key = "CC_GOLDEN_SIZE=";
+        try (BufferedReader reader = new BufferedReader(new FileReader(new File(getFilesDir(), "golden.cfg")))) {
+            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                if (line.startsWith(key)) {
+                    final String[] size = line.substring(key.length()).trim().split("x");
+                    Cocos2dxGLSurfaceView.getInstance().setLayoutParams(new FrameLayout.LayoutParams(Integer.parseInt(size[0]), Integer.parseInt(size[1])));
+                }
+            }
+        } catch (IOException e) {
+            // Not started by the tests.
+        }
+    }
+
+    // Android only shows the window after the first frames have come back to it. See GoldenRunner::runWhenVisible.
+    public static void runTestsWhenVisible() {
+        Cocos2dxGLSurfaceView.getInstance().postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                Cocos2dxHelper.runOnGLThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        nativeRunTests();
+                    }
+                });
+            }
+        }, 1500);
+    }
+
+    private static native void nativeRunTests();
 }

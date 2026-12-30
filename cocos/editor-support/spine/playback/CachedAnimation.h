@@ -90,8 +90,18 @@ namespace spine {
 				float ratio;
 
 				Bounds getBounds() const;
+
+				/// Turns the integers in positions into a position: x = baseX + x of a * scaleXA + x of b * scaleXB, the same for y.
+				/// GPU instancing uses these numbers in the same order, only then do the positions of both modes just differ in the last bit.
+				struct Scale {
+					float baseX, baseY, scaleXA, scaleYA, scaleXB, scaleYB;
+				};
+				Scale getScale() const;
 			};
 			Moment locate(float time) const;
+
+			/// The integers in colors multiplied by this have the unit of the bytes of a vertex color: 65535 is 257 times 255.
+			static float getColorUnit() { return 1.f / 257; }
 
 			/// Builds the draw content at time and writes it to result. If boundsOnly is true, only the bounds are given.
 			/// Only the color, premultiplied alpha and two colors are used from input, not the skeleton.

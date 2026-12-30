@@ -23,11 +23,7 @@
  * THE SOFTWARE.
  */
 
-const char* positionUColor_frag = R"(
-
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* positionUColor_frag = CC_FRAGMENT_PRECISION R"(
 
 varying vec4 v_fragmentColor;
 

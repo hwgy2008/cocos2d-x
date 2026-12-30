@@ -72,6 +72,11 @@ public:
     static void selectRenderThreadMode();
     /** Runs all selected cases on the calling thread. Returns the number of cases that ran. */
     static int run();
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    /// Runs once the window is on the screen, and ends the program afterwards. Before that nothing is put together with
+    /// the rest of the screen, so measured times would not contain it.
+    static void runWhenVisible();
+#endif
     static std::string option(const char* name, const std::string& fallback);
     static void runFrames(int count);
     /** Draws one more frame and returns its pixels, RGBA with the first row on top. */

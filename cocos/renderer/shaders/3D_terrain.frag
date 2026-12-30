@@ -23,10 +23,7 @@
  ****************************************************************************/
  
 
-const char* CC3D_terrain_frag = R"(
-#ifdef GL_ES
-precision mediump float;
-#endif
+const char* CC3D_terrain_frag = CC_FRAGMENT_PRECISION R"(
 uniform vec3 u_color;
 varying vec2 v_texCoord;
 varying vec3 v_normal;

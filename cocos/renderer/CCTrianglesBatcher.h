@@ -110,7 +110,6 @@ private:
     {
         size_t end = 0; // behind the last one
         size_t vertexCount = 0;
-        size_t blendChanges = 0;
         size_t firstText = 0;
         size_t lastText = 0;
     };

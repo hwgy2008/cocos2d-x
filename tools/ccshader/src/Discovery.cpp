@@ -1,4 +1,5 @@
 #include "Discovery.h"
+#include "ShaderPrecision.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -10,6 +11,9 @@ namespace fs = std::filesystem;
 namespace ccshader {
 
 namespace {
+
+/** What follows the name of a shader in the C++ files of the engine. */
+const std::string OPENING = " = R\"(", OPENING_WITH_PRECISION = " = CC_FRAGMENT_PRECISION R\"(";
 
 std::string trim(const std::string& text)
 {
@@ -290,7 +294,13 @@ std::vector<Job> findJobs(const std::vector<fs::path>& folders, const EngineShad
     return Finder(folders, engine, diagnostics).run();
 }
 
-bool EngineShaders::load(const fs::path& list, Diagnostics& diagnostics)
+const std::vector<std::string>& precisionNames()
+{
+    static const std::vector<std::string> NAMES = {"highp", "mediump"};
+    return NAMES;
+}
+
+bool EngineShaders::load(const fs::path& list, const std::string& precision, Diagnostics& diagnostics)
 {
     _list = list;
     const auto file = toUtf8(list);
@@ -301,19 +311,21 @@ bool EngineShaders::load(const fs::path& list, Diagnostics& diagnostics)
         return false;
     }
 
-    // "const char* name = R"(" anywhere in the files next to the list.
+    // "const char* name = R"(" anywhere in the files next to the list, or the same with CC_FRAGMENT_PRECISION in front of the text.
+    const std::pair<std::string, std::string> OPENINGS[] = {{OPENING, ""},
+        {OPENING_WITH_PRECISION, precision == "mediump" ? CC_PRECISION_STATEMENT("mediump") : CC_PRECISION_STATEMENT("highp")}};
     std::error_code error;
     for (fs::directory_iterator entry(list.parent_path(), error), end; !error && entry != end; entry.increment(error))
     {
         std::string code;
         if (!entry->is_regular_file() || entry->path() == list || !readFile(entry->path(), code))
             continue;
-        const std::string opening = " = R\"(";
-        for (auto at = code.find(opening); at != std::string::npos; at = code.find(opening, at + 1))
-        {
-            const auto begin = code.find_last_of(" *", at - 1) + 1;
-            _shaders[code.substr(begin, at - begin)] = {entry->path(), code.substr(begin, at - begin)};
-        }
+        for (const auto& [opening, head] : OPENINGS)
+            for (auto at = code.find(opening); at != std::string::npos; at = code.find(opening, at + 1))
+            {
+                const auto begin = code.find_last_of(" *", at - 1) + 1;
+                _shaders[code.substr(begin, at - begin)] = {entry->path(), code.substr(begin, at - begin), head};
+            }
     }
 
     std::istringstream stream(text);
@@ -438,13 +450,14 @@ bool readSource(const SourceFile& source, std::string& text)
         return false;
     if (source.symbol.empty())
         return true;
-    const auto opening = source.symbol + " = R\"(";
+    const auto opening = source.symbol + (source.head.empty() ? OPENING : OPENING_WITH_PRECISION);
     const auto begin = text.find(opening);
     const auto end = begin == std::string::npos ? begin : text.find(")\"", begin);
     if (end == std::string::npos)
         return false;
-    const auto lines = std::count(text.begin(), text.begin() + begin, '\n');
-    text = std::string(lines, '\n') + text.substr(begin + opening.size(), end - begin - opening.size());
+    // The head takes the place of lines above the string. These files start with a license, so there are enough of them.
+    const auto lines = std::count(text.begin(), text.begin() + begin, '\n'), headLines = std::count(source.head.begin(), source.head.end(), '\n');
+    text = std::string(std::max<std::ptrdiff_t>(lines - headLines, 0), '\n') + source.head + text.substr(begin + opening.size(), end - begin - opening.size());
     return true;
 }
 

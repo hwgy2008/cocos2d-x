@@ -22,12 +22,9 @@
  THE SOFTWARE.
  ****************************************************************************/
  
-const char* CC3D_skybox_frag = R"(
-#ifdef GL_ES
-varying mediump vec3        v_reflect;
-#else
+const char* CC3D_skybox_frag = CC_FRAGMENT_PRECISION R"(
+
 varying vec3        v_reflect;
-#endif
 uniform samplerCube u_Env;
 uniform vec4 u_color;
 

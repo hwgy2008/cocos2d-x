@@ -355,6 +355,22 @@ std::string drawInto(Probe& probe, const std::function<void()>& draw)
     return probe.pixel();
 }
 
+const uint16_t WHOLE_TRIANGLE[] = {0, 1, 2, 0}, NO_TRIANGLE[] = {0, 0, 0, 0};
+
+void drawIndexed(Probe& probe, TextureHandle texture, BufferHandle indices)
+{
+    auto& draw = probe.draw(probe.plain, {{"u_texture", texture}});
+    draw.indexed = 1;
+    draw.indexBuffer = indices;
+}
+
+/** Vertices that draw nothing. */
+BufferHandle createEmptyTriangle(Probe& probe)
+{
+    const float zeros[18] = {};
+    return probe.createBuffer(BufferType::VERTEX, zeros, sizeof(zeros));
+}
+
 const std::vector<Rule>& rules()
 {
     static const std::vector<Rule> list = {
@@ -401,6 +417,66 @@ const std::vector<Rule>& rules()
              const float vertices[] = {-1, -1, 0, 1, 0, 0, 3, -1, 0, 1, 2, 0, -1, 3, 0, 1, 0, 2};
              p.updateBuffer(p.vertexBuffer, vertices, 0, sizeof(vertices), true);
              p.drawRed(); }); }},
+        {"IndexBuffersTakeTurns", "255,0,0,255 0,255,0,255 255,0,0,255", [](Probe& p) {
+             // Only the third one draws something. Other vertices are used in between, or nothing would have to be bound again.
+             const auto other = createEmptyTriangle(p);
+             std::vector<BufferHandle> buffers;
+             for (int i = 0; i < 6; ++i)
+                 buffers.push_back(p.createBuffer(BufferType::INDEX, i == 2 ? WHOLE_TRIANGLE : NO_TRIANGLE, sizeof(WHOLE_TRIANGLE)));
+             std::string result;
+             for (const auto texture : {p.red, p.green, p.red})
+             {
+                 result += (result.empty() ? "" : " ") + drawInto(p, [&] {
+                     for (std::size_t i = 0; i < buffers.size(); ++i)
+                     {
+                         p.drawRed().vertexBuffer = other;
+                         drawIndexed(p, i == 2 ? texture : p.white, buffers[i]);
+                     } });
+             }
+             for (const auto buffer : buffers)
+                 p.push<DestroyBufferCommand>().buffer = buffer;
+             return result; }},
+        {"IndexBufferCreatedTwice", "255,0,0,255 255,0,0,255 255,0,0,255 0,0,255,255", [](Probe& p) {
+             const auto other = createEmptyTriangle(p);
+             const auto buffer = p.createBuffer(BufferType::INDEX, WHOLE_TRIANGLE, sizeof(WHOLE_TRIANGLE));
+             std::string result;
+             for (int i = 0; i < 4; ++i)
+             {
+                 if (i == 3)
+                 {
+                     auto& again = p.push<CreateBufferCommand>();
+                     again.buffer = buffer;
+                     again.type = BufferType::INDEX;
+                     p.updateBuffer(buffer, NO_TRIANGLE, 0, sizeof(NO_TRIANGLE), true);
+                 }
+                 result += (i ? " " : "") + drawInto(p, [&] {
+                     p.drawRed().vertexBuffer = other;
+                     drawIndexed(p, p.red, buffer); });
+             }
+             return result; }},
+        {"LayoutsTakeTurns", "255,0,0,255 0,255,0,255 255,0,0,255", [](Probe& p) {
+             // The second layout only finds zeros.
+             const float vertices[] = {-1, -1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, -1, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, -1, 3, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0};
+             const auto buffer = p.createBuffer(BufferType::VERTEX, vertices, sizeof(vertices));
+             auto first = p.layout, second = p.layout;
+             first.stride = second.stride = 12 * sizeof(float);
+             first.id = 2;
+             second.id = 3;
+             for (uint32_t i = 0; i < second.attributeCount; ++i)
+                 second.attributes[i].offset += 6 * sizeof(float);
+             std::string result;
+             for (const auto texture : {p.red, p.green, p.red})
+             {
+                 result += (result.empty() ? "" : " ") + drawInto(p, [&] {
+                     p.drawRed().vertexBuffer = createEmptyTriangle(p);
+                     for (const auto layout : {&first, &second})
+                     {
+                         auto& draw = p.draw(p.plain, {{"u_texture", layout == &first ? texture : p.white}});
+                         draw.vertexBuffer = buffer;
+                         draw.layout = layout;
+                     } });
+             }
+             return result; }},
 
         // ---- draws
         {"NoVertices", "0,0,255,255", [](Probe& p) { return drawInto(p, [&] { p.drawRed().count = 0; }); }},
@@ -565,7 +641,9 @@ const std::vector<Rule>& rules()
              first.depthTestEnabled = first.depthWriteEnabled = 1;
              p.beginPass(p.target);
              p.draw(p.plain, {{"u_texture", depth}});
-             return p.pixel(); }},
+             // 0.5 is in the middle between 127 and 128. A GPU may round it to either.
+             const auto result = p.pixel();
+             return result == "128,128,128,255" ? "127,127,127,255" : result; }},
 
         // ---- clears
         {"ClearWithoutDraw", "0,255,0,255", [](Probe& p) {

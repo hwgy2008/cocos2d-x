@@ -30,12 +30,12 @@ add_library(ccshader-spirv-cross STATIC
     third_party/spirv-cross/spirv_parser.cpp)
 target_include_directories(ccshader-spirv-cross SYSTEM PUBLIC third_party/spirv-cross)
 
-# The engine reads what this tool writes, so both compile the same file.
+# The engine reads what this tool writes, so both compile the same files.
 set(PACKAGE_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/../../cocos/renderer/backend/shader)
 
 find_package(Threads REQUIRED)
 add_library(ccshader-core STATIC
-    ${PACKAGE_FOLDER}/ShaderPackage.cpp ${PACKAGE_FOLDER}/ShaderPackage.h
+    ${PACKAGE_FOLDER}/ShaderPackage.cpp ${PACKAGE_FOLDER}/ShaderPackage.h ${PACKAGE_FOLDER}/ShaderPrecision.h
     src/Builder.cpp src/Builder.h
     src/Diagnostics.h
     src/Discovery.cpp src/Discovery.h

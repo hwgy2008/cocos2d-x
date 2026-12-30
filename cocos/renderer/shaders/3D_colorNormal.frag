@@ -23,7 +23,7 @@
  ****************************************************************************/
  
 
-const char* CC3D_colorNormal_frag = R"(
+const char* CC3D_colorNormal_frag = CC_FRAGMENT_PRECISION R"(
 
 #if (MAX_DIRECTIONAL_LIGHT_NUM > 0)
 uniform vec3 u_DirLightSourceColor[MAX_DIRECTIONAL_LIGHT_NUM];
@@ -42,20 +42,6 @@ uniform float u_SpotLightSourceRangeInverse[MAX_SPOT_LIGHT_NUM];
 #endif
 uniform vec3 u_AmbientLightSourceColor;
 
-#ifdef GL_ES
-varying mediump vec2 TextureCoordOut;
-#if MAX_POINT_LIGHT_NUM
-varying mediump vec3 v_vertexToPointLightDirection[MAX_POINT_LIGHT_NUM];
-#endif
-#if MAX_SPOT_LIGHT_NUM
-varying mediump vec3 v_vertexToSpotLightDirection[MAX_SPOT_LIGHT_NUM];
-#endif
-#if ((MAX_DIRECTIONAL_LIGHT_NUM > 0) || (MAX_POINT_LIGHT_NUM > 0) || (MAX_SPOT_LIGHT_NUM > 0))
-varying mediump vec3 v_normal;
-#endif
-
-#else
-
 varying vec2 TextureCoordOut;
 #if MAX_POINT_LIGHT_NUM
 varying vec3 v_vertexToPointLightDirection[MAX_POINT_LIGHT_NUM];
@@ -65,8 +51,6 @@ varying vec3 v_vertexToSpotLightDirection[MAX_SPOT_LIGHT_NUM];
 #endif
 #if ((MAX_DIRECTIONAL_LIGHT_NUM > 0) || (MAX_POINT_LIGHT_NUM > 0) || (MAX_SPOT_LIGHT_NUM > 0))
 varying vec3 v_normal;
-#endif
-
 #endif
 
 uniform vec4 u_color;

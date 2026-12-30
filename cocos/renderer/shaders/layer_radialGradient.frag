@@ -25,7 +25,13 @@
 const char* layer_radialGradient_frag = R"(
 
 #ifdef GL_ES
+// Not CC_FRAGMENT_PRECISION, because this needs highp even if mediump was chosen: distance() squares pixels, which is too much for 16 bits
+// from 256 pixels on.
+#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
+#else
+precision mediump float; // some OpenGL ES 2.0 devices have no highp in fragment shaders
+#endif
 #endif
 
 uniform vec4 u_startColor;
@@ -34,11 +40,7 @@ uniform vec2 u_center;
 uniform float u_radius;
 uniform float u_expand;
 
-#ifdef GL_ES
-varying lowp vec4 v_position;
-#else
 varying vec4 v_position;
-#endif
 
 void main()
 {

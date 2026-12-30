@@ -23,13 +23,9 @@
  ****************************************************************************/
  
 
-const char* CC3D_colorTexture_frag = R"(
+const char* CC3D_colorTexture_frag = CC_FRAGMENT_PRECISION R"(
 
-#ifdef GL_ES
-varying mediump vec2 TextureCoordOut;
-#else
 varying vec2 TextureCoordOut;
-#endif
 uniform vec4 u_color;
 uniform sampler2D u_texture; 
 

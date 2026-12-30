@@ -2,7 +2,6 @@
 
 #include <cctype>
 #include <cstdlib>
-#include <set>
 
 namespace ccshader {
 
@@ -262,8 +261,16 @@ private:
         }
     }
 
+    void rememberNames(const Tokens& condition)
+    {
+        for (const auto& token : condition)
+            if (token.kind == Token::Kind::IDENTIFIER && !token.is("defined"))
+                _result.conditionNames.insert(token.text);
+    }
+
     bool evaluate(const Tokens& tokens, int line)
     {
+        rememberNames(tokens);
         // "defined" is resolved before macros are replaced.
         Tokens resolved;
         for (std::size_t i = 0; i < tokens.size(); ++i)
@@ -311,8 +318,13 @@ private:
             bool value = false;
             if (rest.empty())
                 _diagnostics.error(_file, line, "#" + name + " needs a condition");
+            else if (parent && name == "if")
+                value = evaluate(rest, line);
             else if (parent)
-                value = name == "if" ? evaluate(rest, line) : (_macros.count(rest[0].text) != 0) == (name == "ifdef");
+            {
+                rememberNames(rest);
+                value = (_macros.count(rest[0].text) != 0) == (name == "ifdef");
+            }
             _conditions.push_back({parent && value, value, parent, false, line});
         }
         else if (name == "elif" || name == "else" || name == "endif")

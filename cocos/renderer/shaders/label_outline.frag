@@ -25,10 +25,7 @@
 /*
  * LICENSE ???
  */
-const char* labelOutline_frag = R"(
-#ifdef GL_ES
-precision lowp float;
-#endif
+const char* labelOutline_frag = CC_FRAGMENT_PRECISION R"(
 
 varying vec4 v_fragmentColor;
 varying vec2 v_texCoord;
@@ -45,16 +42,16 @@ uniform int u_effectType;
 
 void main()
 {
-    vec4 sample = texture2D(u_texture, v_texCoord);
+    vec4 texel = texture2D(u_texture, v_texCoord); // "sample" is reserved in GLSL ES 3.00
     // fontAlpha == 1 means the area of solid text (without edge)
     // fontAlpha == 0 means the area outside text, including outline area
     // fontAlpha == (0, 1) means the edge of text
-    float fontAlpha = sample.a;
+    float fontAlpha = texel.a;
 
     // outlineAlpha == 1 means the area of 'solid text' and 'solid outline'
     // outlineAlpha == 0 means the transparent area outside text and outline
     // outlineAlpha == (0, 1) means the edge of outline
-    float outlineAlpha = sample.r;
+    float outlineAlpha = texel.r;
 
     if (u_effectType == 0) // draw text
     {
