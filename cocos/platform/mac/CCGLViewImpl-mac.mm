@@ -49,6 +49,11 @@ NS_CC_BEGIN
 
 GLViewImpl* GLFWEventHandler::_view = nullptr;
 
+bool GLFWEventHandler::delay(const std::function<void()>& /*event*/)
+{
+    return false; // Only needed where the main thread handles messages while it waits for the render thread.
+}
+
 const std::string GLViewImpl::EVENT_WINDOW_RESIZED = "glview_window_resized";
 const std::string GLViewImpl::EVENT_WINDOW_FOCUSED = "glview_window_focused";
 const std::string GLViewImpl::EVENT_WINDOW_UNFOCUSED = "glview_window_unfocused";
