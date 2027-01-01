@@ -1,0 +1,88 @@
+# Builds cpp-tests for macOS and for the iOS simulator, and runs the regression tests with Metal on the Mac.
+name: Metal
+
+on:
+  push:
+    branches: [ metal-check ]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # Unlike the default, it fails if any command of a pipe does.
+
+env:
+  CONFIGURE: -GXcode -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  BUILD: --config Release --target cpp-tests -- -quiet -IDEBuildingContinueBuildingAfterErrors=YES
+  ERRORS: "error:|Undefined symbols|referenced from|ld: |CMake Error"
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Show the graphics device
+        run: |
+          echo 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "no Metal device")' > device.swift
+          { xcodebuild -version; swift device.swift; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fetch resources and libraries
+        run: |
+          git config --global url."https://github.com/".insteadOf "git://github.com/"
+          git submodule update --init --depth 1 tests/cpp-tests/Resources/ccs-res
+          python3 download-deps.py --r no
+      - name: Build
+        # The libraries for macOS only contain x86_64.
+        run: |
+          { cmake -B b -S . $CONFIGURE -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 && cmake --build b $BUILD; } 2>&1 | tee mac.log
+      - name: Run all cases
+        timeout-minutes: 60
+        run: |
+          app=$(find b -name cpp-tests.app -type d | head -1)
+          for threads in single multi; do
+            echo "== $threads" | tee -a tests.log
+            python3 tests/cpp-tests/golden_runner.py run "$app/Contents/MacOS/cpp-tests" "out/$threads" --shards 3 --env CC_GOLDEN_SAVE=1 CC_GOLDEN_THREADS=$threads 2>&1 | tee -a tests.log || failed=1
+          done
+          exit ${failed:-0}
+      - name: Summarize
+        if: always()
+        run: |
+          { echo '```'; grep -hE "$ERRORS" mac.log | sort -u | head -150 || true; head -200 tests.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results
+          path: |
+            out
+            *.log
+          retention-days: 3
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch resources and libraries
+        run: |
+          git config --global url."https://github.com/".insteadOf "git://github.com/"
+          git submodule update --init --depth 1 tests/cpp-tests/Resources/ccs-res
+          python3 download-deps.py --r no
+      - name: Build for the simulator
+        # The libraries for the simulator only contain x86_64.
+        run: |
+          { cmake -B b -S . $CONFIGURE -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET=12.0 && cmake --build b $BUILD -sdk iphonesimulator; } 2>&1 | tee simulator.log
+      - name: Build for the phone, without signing
+        if: success() || failure()
+        run: |
+          { cmake -B d -S . $CONFIGURE -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET=12.0 && cmake --build d $BUILD CODE_SIGNING_ALLOWED=NO; } 2>&1 | tee phone.log
+      - name: Summarize
+        if: always()
+        run: |
+          for log in simulator phone; do
+            { echo "$log"; echo '```'; grep -hE "$ERRORS" $log.log | sort -u | head -150 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          done
