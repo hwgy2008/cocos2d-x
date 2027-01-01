@@ -108,6 +108,7 @@ void cocos2d::Terrain::setLightMap(const std::string& fileName)
     CC_SAFE_RELEASE(_lightMap);
     auto image = new (std::nothrow)Image();
     image->initWithImageFile(fileName);
+    image->shareData();
     _lightMap = new (std::nothrow)Texture2D();
     _lightMap->initWithImage(image);
 
@@ -690,6 +691,7 @@ void Terrain::setDetailMap(unsigned int index, DetailMap detailMap)
     _detailMapTextures[index] = new (std::nothrow)Texture2D();
     auto textImage = new (std::nothrow)Image();
     textImage->initWithImageFile(detailMap._detailMapSrc);
+    textImage->shareData();
     _detailMapTextures[index]->initWithImage(textImage);
     reloadWithContext(_detailMapTextures[index], detailMap._detailMapSrc);
     delete textImage;
@@ -864,6 +866,7 @@ bool Terrain::initTextures()
     {
         auto textImage = new (std::nothrow)Image();
         textImage->initWithImageFile(_terrainData._detailMaps[0]._detailMapSrc);
+        textImage->shareData();
         auto texture = new (std::nothrow)Texture2D();
         texture->initWithImage(textImage);
         reloadWithContext(texture, _terrainData._detailMaps[0]._detailMapSrc);
@@ -879,6 +882,7 @@ bool Terrain::initTextures()
         //alpha map
         auto image = new (std::nothrow)Image();
         image->initWithImageFile(_terrainData._alphaMapSrc);
+        image->shareData();
         _alphaMap = new (std::nothrow)Texture2D();
         _alphaMap->initWithImage(image);
         reloadWithContext(_alphaMap, _terrainData._alphaMapSrc);
@@ -893,6 +897,7 @@ bool Terrain::initTextures()
         {
             auto textImage = new (std::nothrow)Image();
             textImage->initWithImageFile(_terrainData._detailMaps[i]._detailMapSrc);
+            textImage->shareData();
             auto texture = new (std::nothrow)Texture2D();
             texture->initWithImage(textImage);
             reloadWithContext(texture, _terrainData._detailMaps[i]._detailMapSrc);

@@ -102,18 +102,23 @@ public:
     LinearArena(const LinearArena&) = delete;
     LinearArena& operator=(const LinearArena&) = delete;
 
-    /** 16-byte aligned and stable until reset(). nullptr when memory is exhausted. */
-    std::byte* allocate(std::size_t bytes)
+    /** Begins at a multiple of `alignment` in the last chunk and is stable until reset(). nullptr when memory is exhausted. */
+    std::byte* allocate(std::size_t bytes, std::size_t alignment = ChunkPool::ALIGNMENT)
     {
-        const auto size = (bytes + ChunkPool::ALIGNMENT - 1) & ~(ChunkPool::ALIGNMENT - 1);
-        if (size < bytes)
+        if (!_chunks.empty())
+        {
+            auto& chunk = _chunks.back();
+            const auto start = (chunk.used + alignment - 1) / alignment * alignment;
+            if (start <= chunk.capacity && bytes <= chunk.capacity - start)
+            {
+                chunk.used = start + bytes;
+                return chunk.data + start;
+            }
+        }
+        if (!addChunk(bytes))
             return nullptr;
-        if ((_chunks.empty() || _chunks.back().capacity - _chunks.back().used < size) && !addChunk(size))
-            return nullptr;
-        auto& chunk = _chunks.back();
-        auto memory = chunk.data + chunk.used;
-        chunk.used += size;
-        return memory;
+        _chunks.back().used = bytes;
+        return _chunks.back().data;
     }
     void reset();
     std::span<const ChunkPool::Chunk> chunks() const { return _chunks; }
@@ -151,7 +156,7 @@ public:
     template <Command T>
     T* push()
     {
-        auto memory = _commands.allocate(sizeof(T));
+        auto memory = _commands.allocate(alignUp(sizeof(T)));
         if (!memory)
             return nullptr;
         auto command = new (memory) T{};
@@ -163,6 +168,8 @@ public:
 
     std::byte* allocateData(std::size_t bytes) { return _data.allocate(bytes); }
     std::byte* copyData(const void* source, std::size_t bytes);
+    /** Memory for the content of a BufferUsage::STREAM. It is in the last one of streamChunks(). */
+    std::byte* allocateStream(BufferType type, std::size_t bytes, std::size_t alignment) { return (type == BufferType::VERTEX ? _vertexStreams : _indexStreams).allocate(bytes, alignment); }
     int32_t addPayload(Payload payload);
     /** Keeps an object alive until the packet is recycled, which happens on the main thread. */
     void keepAlive(std::shared_ptr<void> object) { _kept.push_back(std::move(object)); }
@@ -172,7 +179,9 @@ public:
     /** Whether it only shows what earlier packets have drawn. */
     bool onlyPresents() const { return _drawsNothing; }
     std::size_t payloadBytes() const { return _payloadBytes; }
-    std::size_t usedBytes() const { return _commands.usedBytes() + _data.usedBytes(); }
+    std::size_t usedBytes() const { return _commands.usedBytes() + _data.usedBytes() + _vertexStreams.usedBytes() + _indexStreams.usedBytes(); }
+    /** The contents of all streams of a type. They have chunks of their own, so that they can be uploaded at once. */
+    std::span<const ChunkPool::Chunk> streamChunks(BufferType type) const { return (type == BufferType::VERTEX ? _vertexStreams : _indexStreams).chunks(); }
 
     /** Drops everything recorded. `finishedReadbacks` receives the readbacks whose callbacks are still due. */
     void recycle(std::vector<std::shared_ptr<ReadbackResult>>& finishedReadbacks);
@@ -217,6 +226,8 @@ private:
 
     LinearArena _commands;
     LinearArena _data;
+    LinearArena _vertexStreams;
+    LinearArena _indexStreams;
     std::vector<Payload> _payloads;
     std::vector<std::shared_ptr<void>> _kept;
     std::vector<std::shared_ptr<ReadbackResult>> _readbacks;

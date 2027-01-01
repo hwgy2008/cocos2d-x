@@ -25,6 +25,7 @@
 #pragma once
 
 #include "renderer/backend/executor/RenderExecutor.h"
+#include "renderer/backend/thread/PerformanceHint.h"
 
 #include <condition_variable>
 #include <deque>
@@ -83,7 +84,8 @@ public:
     bool setMaxFramesAhead(int frames);
     bool isMainThread() const { return std::this_thread::get_id() == _mainThread; }
     /** From now on the calling thread is the main thread. The previous one must have stopped using the engine. */
-    void adoptMainThread() { _mainThread = std::this_thread::get_id(); }
+    void adoptMainThread();
+    PerformanceHint& performanceHint() { return _performanceHint; }
 
     // ---- recording
 
@@ -160,7 +162,8 @@ private:
     void deliverReadbacks();
     void collectReports();
 
-    std::thread::id _mainThread = std::this_thread::get_id();
+    std::thread::id _mainThread;
+    PerformanceHint _performanceHint;
     ExecutorReports _reports;
     std::unique_ptr<RenderExecutor> _executor;
 

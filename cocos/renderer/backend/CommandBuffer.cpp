@@ -260,13 +260,9 @@ void CommandBuffer::endRenderPass()
     _programState = nullptr;
 }
 
-void CommandBuffer::present()
-{
-    scheduler().packet().push<PresentCommand>();
-}
-
 void CommandBuffer::endFrame()
 {
+    scheduler().packet().push<PresentCommand>();
     scheduler().endFrame();
 }
 

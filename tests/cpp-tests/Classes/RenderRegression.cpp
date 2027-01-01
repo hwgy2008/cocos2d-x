@@ -31,6 +31,9 @@
 #endif
 #include "2d/CCFontAtlasCache.h"
 #include "3d/CCSprite3D.h"
+#include "Particle3D/CCParticleSystem3D.h"
+#include "Particle3D/PU/CCPUParticleSystem3D.h"
+#include "Particle3D/PU/CCPURender.h"
 #include "cocostudio/ActionTimeline/CCSkeletonNode.h"
 #include "cocos2d.h"
 #include "extensions/cocos-ext.h"
@@ -49,6 +52,7 @@
 #endif
 #include "renderer/backend/thread/FrameScheduler.h" // needs C++20, see CMakeLists.txt
 #if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+#include <android/api-level.h>
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -1354,6 +1358,328 @@ std::string spineConstraintsShearOnlyOnce()
         result += StringUtils::format("the bone itself is sheared by %g; ", bone->getShearY());
     return result + compare(pictureOf(node), expectedPicture, "spineConstraintsShearOnlyOnce");
 }
+
+/** Skeleton data that several nodes share, or their animations are not cached. It has to outlive the nodes. */
+class SharedSpine
+{
+public:
+    /** The images of the atlas are in `directory`. */
+    SharedSpine(const std::string& json, const std::string& atlas, const std::string& directory)
+    : _atlas(atlas.c_str(), static_cast<int>(atlas.size()), directory.c_str(), &_textures)
+    {
+        spine::SkeletonJson reader(&_attachments);
+        _data.reset(reader.readSkeletonData(json.c_str()));
+        CCASSERT(_data, reader.getError().buffer());
+    }
+
+    /** The animation stays at `time`. */
+    spine::SkeletonAnimation* create(const std::string& animation, float time, const std::string& skin = "")
+    {
+        auto node = spine::SkeletonAnimation::createWithData(_data.get());
+        if (!skin.empty())
+        {
+            node->setSkin(skin);
+            node->setSlotsToSetupPose();
+        }
+        node->setAnimation(0, animation, true);
+        node->update(time);
+        node->setTimeScale(0);
+        return node;
+    }
+
+private:
+    spine::Cocos2dTextureLoader _textures;
+    spine::Atlas _atlas;
+    spine::Cocos2dAtlasAttachmentLoader _attachments{&_atlas};
+    std::unique_ptr<spine::SkeletonData> _data;
+};
+
+std::string nameOf(spine::PlayMode mode)
+{
+    const char* names[] = {"Exact", "Cached", "GpuSkinned", "GpuInstanced", "Original"};
+    return names[static_cast<int>(mode)];
+}
+
+/** What a mode is drawn with on this device. Both modes that use the GPU need shaders which are compiled at run time. */
+spine::PlayStatus expectedStatus(spine::PlayMode mode)
+{
+    bool isSupported = true;
+#ifdef CC_USE_VULKAN
+    isSupported = Renderer::getActiveRenderBackend() != RenderBackend::VULKAN;
+#endif
+    if (mode == spine::PlayMode::GpuSkinned && !isSupported)
+        return {mode, spine::PlayMode::Exact, spine::PlayReason::DeviceUnsupported};
+    // OpenGL ES 2.0 allows devices not to read textures in the vertex shader.
+    const int version = Configuration::getInstance()->getGLESVersion();
+    if (mode == spine::PlayMode::GpuInstanced && (!isSupported || (version && version < 30)))
+        return {mode, spine::PlayMode::Cached, spine::PlayReason::DeviceUnsupported};
+    return {mode, mode, spine::PlayReason::None};
+}
+
+/** Returns when all nodes are drawn in a mode. A cache is prepared during many frames, until then they are drawn in another one. */
+std::string setSpineMode(const std::vector<spine::SkeletonAnimation*>& nodes, spine::PlayMode mode)
+{
+    const auto expected = expectedStatus(mode);
+    for (auto node : nodes)
+        node->setPlayMode(mode);
+    const auto isWrong = [&expected](spine::SkeletonAnimation* node) {
+        const auto status = node->getPlayStatus();
+        return node->isVisible() && (status.active != expected.active || status.reason != expected.reason);
+    };
+    auto wrong = nodes.end();
+    for (int i = 0; i < 1000; ++i)
+    {
+        GoldenRunner::runFrames(1);
+        wrong = std::find_if(nodes.begin(), nodes.end(), isWrong);
+        if (wrong == nodes.end())
+            return "";
+    }
+    const auto status = (*wrong)->getPlayStatus();
+    return StringUtils::format("skeleton %d is drawn as %s for reason %d instead of %s for reason %d", static_cast<int>(wrong - nodes.begin()), nameOf(status.active).c_str(),
+        static_cast<int>(status.reason), nameOf(expected.active).c_str(), static_cast<int>(expected.reason));
+}
+
+/** Skeletons that cover each other, with something else in between. Drawing several at once must not change what covers what. */
+struct SpineCrowd
+{
+    SpineCrowd(SharedSpine& spine, const std::string& animation, const std::string& skin = "", bool isTwoColorTint = false)
+    : root(Node::create())
+    {
+        root->setPosition(center());
+        root->setRotation(5);
+        for (int i = 0; i < 24; ++i)
+        {
+            auto node = spine.create(animation, i * 0.09f, skin);
+            node->setTwoColorTint(isTwoColorTint);
+            const auto box = node->getBoundingBox();
+            const float scale = (i == 18 ? 180 : 100) / std::max(box.size.width, box.size.height);
+            node->setScale(scale);
+            node->setPosition(Vec2((i % 8 - 3.5f) * 50, (i / 8 - 1) * 85) - Vec2(box.getMidX(), box.getMidY()) * scale);
+            node->setColor(Color3B(static_cast<GLubyte>(255 - i * 5), static_cast<GLubyte>(i * 37 + 90), static_cast<GLubyte>(i * 91 + 60)));
+            if (i % 2)
+                node->setOpacity(static_cast<GLubyte>(i * 7 + 80));
+            node->setVisible(i != 5);
+            node->setGlobalZOrder(i == 16 ? 0.5f : 0);
+            root->addChild(node, i < 3 ? -1 : i < 21 ? 0 : 1);
+            nodes.push_back(node);
+            if (i == 9 || i == 12)
+            {
+                auto sprite = Sprite::create("Images/grossini.png");
+                sprite->setScale(i == 9 ? 0.4f : 0.4f / scale);
+                sprite->setPosition(i == 9 ? node->getPosition() + Vec2(25, 25) : Vec2::ZERO);
+                (i == 9 ? root : node)->addChild(sprite);
+            }
+        }
+    }
+
+    Node* root;
+    std::vector<spine::SkeletonAnimation*> nodes;
+};
+
+/**
+ * Where a processor and a GPU round a position differently, a pixel at an edge can change completely, so there is no tolerance that fits.
+ * `moved` is the expected picture with everything moved by as much as positions may differ. More differences than that causes are wrong.
+ */
+std::string compareRounded(const Picture& actual, const Picture& expected, const Picture& moved, const std::string& name)
+{
+    const auto count = [&expected](const Picture& picture, int tolerance) {
+        int different = 0;
+        for (size_t i = 0; i < expected.pixels.size(); i += 4)
+        {
+            const auto difference = [&](int channel) { return std::abs(picture.pixels[i + channel] - expected.pixels[i + channel]); };
+            different += std::max({difference(0), difference(1), difference(2)}) > tolerance;
+        }
+        return different;
+    };
+    for (const int tolerance : {0, 3, 30})
+    {
+        const int different = count(actual, tolerance);
+        const int allowed = count(moved, tolerance) + 10; // whether a few single pixels change is left to chance
+        if (different <= allowed)
+            continue;
+        savePicture(actual, name + "_actual");
+        savePicture(expected, name + "_expected");
+        return StringUtils::format("%d pixels differ by more than %d, but rounding only explains %d", different, tolerance, allowed);
+    }
+    return "";
+}
+
+/** Another way to draw the same, and how far positions may be from there, in pixels of the screen. */
+struct SpineReference
+{
+    spine::PlayMode mode;
+    float distance;
+};
+
+std::string compareSpineModes(SpineCrowd crowd, spine::PlayMode mode, const std::vector<SpineReference>& references, const std::string& name)
+{
+    show(crowd.root);
+    auto result = setSpineMode(crowd.nodes, mode);
+    const auto actual = takePicture();
+    const auto draws = Director::getInstance()->getRenderer()->getDrawnBatches();
+    if (result.empty() && expectedStatus(mode).active == spine::PlayMode::GpuInstanced && draws >= static_cast<ssize_t>(crowd.nodes.size()))
+        result = StringUtils::format("%d draw calls are used for %d skeletons", static_cast<int>(draws), static_cast<int>(crowd.nodes.size()));
+    for (const auto& reference : references)
+    {
+        if (!result.empty())
+            break;
+        result = setSpineMode(crowd.nodes, reference.mode);
+        const auto expected = takePicture();
+        const auto view = Director::getInstance()->getOpenGLView();
+        crowd.root->setPosition(center() + Vec2(reference.distance / view->getScaleX(), reference.distance / view->getScaleY()));
+        const auto moved = takePicture();
+        crowd.root->setPosition(center());
+        if (expected.isBlank())
+            result = "the reference is blank";
+        if (result.empty())
+            result = compareRounded(actual, expected, moved, name + "_" + nameOf(reference.mode));
+        if (!result.empty())
+            result = "compared with " + nameOf(reference.mode) + ", " + result;
+    }
+    show(nullptr);
+    return result.empty() ? "" : name + ": " + result + "; ";
+}
+
+std::string spineFile(const std::string& name)
+{
+    return FileUtils::getInstance()->getStringFromFile("spine/" + name);
+}
+
+const float ROUNDING = 0.0001f; ///< By how many pixels positions may differ that are computed in the same way.
+
+/** Skinning on the GPU does not change the picture. */
+std::string spineSkinningShowsTheSame()
+{
+    const std::vector<SpineReference> references = {{spine::PlayMode::Exact, ROUNDING}};
+    SharedSpine spineboy(spineFile("spineboy-pro.json"), spineFile("spineboy.atlas"), "spine");
+    SharedSpine raptor(spineFile("raptor-pro.json"), spineFile("raptor.atlas"), "spine");
+    SharedSpine twoColors(SPINE_TWO_COLORS, spineFile("spineboy.atlas"), "spine");
+    auto result = compareSpineModes({spineboy, "shoot"}, spine::PlayMode::GpuSkinned, references, "spineSkinningShowsTheSame_spineboy");
+    result += compareSpineModes({raptor, "jump"}, spine::PlayMode::GpuSkinned, references, "spineSkinningShowsTheSame_raptor");
+    return result + compareSpineModes({twoColors, "flash", "", true}, spine::PlayMode::GpuSkinned, references, "spineSkinningShowsTheSame_twoColors");
+}
+
+/** Instancing on the GPU shows what the cache shows, and that is as close to the default as SpineConfig::maxErrorPixels promises. */
+std::string spineInstancingShowsTheSame()
+{
+    const std::vector<SpineReference> references = {{spine::PlayMode::Cached, ROUNDING}, {spine::PlayMode::Exact, spine::SpineConfig().maxErrorPixels}};
+    SharedSpine spineboy(spineFile("spineboy-pro.json"), spineFile("spineboy.atlas"), "spine");
+    SharedSpine raptor(spineFile("raptor-pro.json"), spineFile("raptor.atlas"), "spine");
+    SharedSpine goblins(spineFile("goblins-pro.json"), spineFile("goblins.atlas"), "spine");
+    auto result = compareSpineModes({spineboy, "run"}, spine::PlayMode::GpuInstanced, references, "spineInstancingShowsTheSame_spineboy");
+    result += compareSpineModes({raptor, "walk"}, spine::PlayMode::GpuInstanced, references, "spineInstancingShowsTheSame_raptor");
+    return result + compareSpineModes({goblins, "walk", "goblingirl"}, spine::PlayMode::GpuInstanced, references, "spineInstancingShowsTheSame_goblins");
+}
+
+/** White squares show the color itself. If it is computed on the GPU, it has to be the same as on the processor, not only a similar one. */
+std::string spineColorsAreComputedExactly()
+{
+    const Color4B colors[] = {Color4B(255, 32, 64, 255), Color4B(16, 192, 240, 128)};
+    const auto json = R"({
+"skeleton": { "spine": "3.8.55" },
+"bones": [{ "name": "root" }],
+"slots": [{ "name": "square", "bone": "root", "attachment": "white" }],
+"skins": [{ "name": "default", "attachments": { "square": { "white": { "width": 14, "height": 14 } } } }],
+"animations": { "change": { "slots": { "square": { "color": [
+    { "time": 0, "color": "ff2040ff" },
+    { "time": 1, "color": "10c0f080" },
+    { "time": 2, "color": "ff2040ff" }
+] } } } }
+})";
+    // A part of the image that is white and opaque.
+    const auto atlas = R"(
+tank.png
+size: 1024,1024
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+white
+  rotate: false
+  xy: 143, 147
+  size: 32, 32
+  orig: 32, 32
+  offset: 0, 0
+  index: -1
+)";
+    SharedSpine spine(json, atlas, "spine");
+    auto root = Node::create();
+    std::vector<spine::SkeletonAnimation*> nodes;
+    std::vector<Vec4> expected;
+    for (int i = 0; i < 300; ++i)
+    {
+        const float time = i * 0.00637f;
+        auto node = spine.create("change", time);
+        node->setPosition(center() + Vec2((i % 25 - 12) * 18.0f, (i / 25 - 5.5f) * 18));
+        node->setColor(Color3B(static_cast<GLubyte>(255 - i % 97), static_cast<GLubyte>(i * 37 + 11), static_cast<GLubyte>(i * 91 + 60)));
+        node->setOpacity(static_cast<GLubyte>(i % 2 ? 255 - i % 151 : 255));
+        root->addChild(node);
+        nodes.push_back(node);
+        const float ratio = 1 - std::abs(1 - time);
+        const auto mix = [&](GLubyte Color4B::*channel) { return colors[0].*channel + (colors[1].*channel - colors[0].*channel) * ratio; };
+        const float alpha = mix(&Color4B::a) / 255 * node->getOpacity() / 255;
+        const auto tint = node->getColor();
+        expected.emplace_back(mix(&Color4B::r) * tint.r / 255 * alpha, mix(&Color4B::g) * tint.g / 255 * alpha, mix(&Color4B::b) * tint.b / 255 * alpha, 0);
+    }
+    show(root);
+    std::string result;
+    for (const auto& pair : {std::make_pair(spine::PlayMode::Exact, spine::PlayMode::GpuSkinned), std::make_pair(spine::PlayMode::Cached, spine::PlayMode::GpuInstanced)})
+    {
+        result += setSpineMode(nodes, pair.first);
+        const auto reference = takePicture();
+        result += setSpineMode(nodes, pair.second);
+        const auto actual = takePicture();
+        for (size_t i = 0; i < nodes.size() && result.empty(); ++i)
+        {
+            const auto position = nodes[i]->getPosition();
+            const auto right = reference.at(position);
+            const auto shown = actual.at(position);
+            // Fractions are cut off, once for the color and once more when it is multiplied by the alpha.
+            const auto isNear = [](int value, float wanted) { return value <= wanted + 0.6f && value >= wanted - 2.1f; };
+            if (!isNear(right.r, expected[i].x) || !isNear(right.g, expected[i].y) || !isNear(right.b, expected[i].z))
+                result = StringUtils::format("as %s square %d is %d %d %d instead of %.1f %.1f %.1f", nameOf(pair.first).c_str(), static_cast<int>(i), right.r, right.g, right.b, expected[i].x, expected[i].y, expected[i].z);
+            else if (shown != right)
+                result = StringUtils::format("as %s square %d is %d %d %d instead of %d %d %d", nameOf(pair.second).c_str(), static_cast<int>(i), shown.r, shown.g, shown.b, right.r, right.g, right.b);
+        }
+        if (!result.empty())
+        {
+            savePicture(actual, "spineColorsAreComputedExactly_actual");
+            savePicture(reference, "spineColorsAreComputedExactly_expected");
+            break;
+        }
+    }
+    show(nullptr);
+    return result;
+}
+
+#if HAS_RENDER_THREAD && CC_ENABLE_CACHE_TEXTURE_DATA
+/** What these modes keep on the GPU is lost with the context and has to be made again. */
+std::string spineMeshesReturnAfterContextLoss()
+{
+    SharedSpine raptor(spineFile("raptor-pro.json"), spineFile("raptor.atlas"), "spine");
+    std::string result;
+    for (const auto mode : {spine::PlayMode::GpuSkinned, spine::PlayMode::GpuInstanced})
+    {
+        SpineCrowd crowd(raptor, "jump");
+        show(crowd.root);
+        auto problem = setSpineMode(crowd.nodes, mode);
+        const auto before = takePicture();
+        if (before.isBlank())
+            problem = "the reference is blank";
+        for (int i = 0; i < 2 && problem.empty(); ++i)
+        {
+            RenderRegression::loseContext();
+            GoldenRunner::runFrames(3);
+            problem = compare(takePicture(), before, "spineMeshesReturnAfterContextLoss_" + nameOf(mode));
+            if (problem.empty())
+                problem = setSpineMode(crowd.nodes, mode);
+        }
+        show(nullptr);
+        if (!problem.empty())
+            result += nameOf(mode) + ": " + problem + "; ";
+    }
+    return result;
+}
+#endif
 
 std::string commandCopiesShareBuffers()
 {
@@ -2735,6 +3061,66 @@ std::string drawCallsAreSaved()
     return "";
 }
 
+std::string gpuObjectsDoNotPileUp()
+{
+    // What changes in every frame needs a few objects that are used again and again, no matter who shows the frames.
+    const auto countObjects = [] {
+        std::map<std::string, int> counts;
+#ifdef CC_USE_VULKAN
+        counts = VKChecker::countObjects();
+        counts.erase("Vulkan DescriptorSet"); // Another one is made when the GPU still uses the free ones.
+#endif
+#ifndef CC_USE_METAL
+        if (Renderer::getActiveRenderBackend() == RenderBackend::OPENGL)
+        {
+            backend::Device::getInstance()->scheduler().runOnExecutor([&counts] {
+                for (GLuint name = 1; name < 20000; ++name)
+                {
+                    counts["buffers"] += glIsBuffer(name) ? 1 : 0;
+                    counts["textures"] += glIsTexture(name) ? 1 : 0;
+                    counts["framebuffers"] += glIsFramebuffer(name) ? 1 : 0;
+                }
+            });
+        }
+#endif
+        return counts;
+    };
+
+    auto root = Node::create();
+    auto streak = MotionStreak::create(1, 1, 20, Color3B::WHITE, "Images/streak.png");
+    streak->runAction(RepeatForever::create(Sequence::create(MoveTo::create(0.5f, center() + Vec2(150, 80)), MoveTo::create(0.5f, center() - Vec2(150, 80)), nullptr)));
+    root->addChild(streak);
+    auto fire = ParticleFire::create();
+    fire->setPosition(center());
+    root->addChild(fire);
+    auto label = Label::createWithTTF("", "fonts/arial.ttf", 20);
+    label->setPosition(center() + Vec2(0, 100));
+    int frame = 0;
+    label->schedule([label, &frame](float) { label->setString(std::to_string(++frame)); }, "count");
+    root->addChild(label);
+    show(root);
+
+    const int frames = 130; // Until what is not needed any more has been freed.
+    const int fluctuation = 10; // A frame that takes longer than others can need one more. A leak has at least one in every frame.
+    GoldenRunner::runFrames(frames);
+    const auto before = countObjects();
+    GoldenRunner::runFrames(frames);
+    auto after = countObjects();
+    show(nullptr);
+#ifndef CC_USE_METAL
+    if (Renderer::getActiveRenderBackend() == RenderBackend::OPENGL && !after["buffers"])
+        return "the driver has other names for its buffers, they cannot be counted";
+#endif
+    for (const auto& item : after)
+    {
+        const auto old = before.find(item.first);
+        const int growth = item.second - (old == before.end() ? 0 : old->second);
+        if (growth > fluctuation)
+            return std::to_string(growth) + " more " + item.first + " after " + std::to_string(frames) + " frames";
+    }
+    return "";
+}
+
 #ifndef CC_USE_METAL
 std::string vertexArraysAreReused()
 {
@@ -3403,6 +3789,43 @@ std::string contextIsTheNewest()
 }
 #endif
 
+#if HAS_RENDER_THREAD
+/** Whether the system gets performance hints is up to the game: off by default, can be changed at any time, and the picture is the same. */
+std::string performanceHintCanBeSwitched()
+{
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+    const bool canBeSupported = android_get_device_api_level() >= 33;
+#else
+    const bool canBeSupported = false;
+#endif
+    const auto director = Director::getInstance();
+    const auto renderer = director->getRenderer();
+    const bool wasEnabled = renderer->isPerformanceHintEnabled();
+    if (wasEnabled != (GoldenRunner::option("CC_GOLDEN_HINT", "0") == "1"))
+        return "it is not off by default";
+
+    const float interval = director->getAnimationInterval();
+    show(LayerColor::create(Color4B(40, 200, 90, 255)));
+    std::string problem;
+    for (int i = 0; i < 20 && problem.empty(); ++i)
+    {
+        const bool enabled = i % 2 == 0;
+        const bool isDone = renderer->setPerformanceHintEnabled(enabled);
+        if (isDone != (renderer->isPerformanceHintEnabled() == enabled))
+            problem = "the result is not what happened";
+        else if (enabled ? isDone && !canBeSupported : !isDone)
+            problem = enabled ? "a system that cannot do it accepts it" : "it cannot be switched off";
+        director->setAnimationInterval(i % 3 ? interval : 1.0f / 30);
+        GoldenRunner::runFrames(3);
+        if (problem.empty())
+            problem = checkColor(takePicture(), center(), Color3B(40, 200, 90), "the picture");
+    }
+    director->setAnimationInterval(interval);
+    renderer->setPerformanceHintEnabled(wasEnabled);
+    return problem;
+}
+#endif
+
 /** All shaders of the engine have the precision it was built with. Otherwise the same image has other colors, depending on what draws it. */
 std::string engineShadersHaveOnePrecision()
 {
@@ -3532,6 +3955,79 @@ std::string pointsHaveCoordinates()
     return check("texture");
 }
 
+/** Particles that stay where they are. Their positions are those of the scene. */
+class RestingParticles : public ParticleSystem3D
+{
+public:
+    static RestingParticles* create(PURender* render, unsigned int count, const std::function<void(PUParticle3D*, int)>& init)
+    {
+        auto system = new RestingParticles();
+        system->autorelease();
+        system->setParticleQuota(count);
+        for (unsigned int i = 0; i < count; ++i)
+        {
+            auto particle = new PUParticle3D();
+            init(particle, static_cast<int>(i));
+            system->_particlePool.addData(particle);
+            system->_particlePool.createData();
+        }
+        system->setRender(render);
+        return system;
+    }
+
+    /** The last ones die, or come back. */
+    void setAlive(int count)
+    {
+        while (getAliveParticleCount() > count)
+            _particlePool.lockData(_particlePool.getActiveDataList().back());
+        while (getAliveParticleCount() < count)
+            _particlePool.createData();
+    }
+
+    int getAliveParticleCount() const override { return static_cast<int>(_particlePool.getActiveDataList().size()); }
+
+private:
+    ~RestingParticles() override { _particlePool.removeAllDatas(); }
+};
+
+std::string checkParticles(const char* name, PURender* render)
+{
+    // The indices of so many spheres cannot be counted with 16 bits.
+    const int COLUMNS = 10, COUNT = COLUMNS * COLUMNS;
+    const auto positionOf = [&](int i) { return center() + Vec2(i % COLUMNS - 4.5f, i / COLUMNS - 4.5f) * 24; };
+    const auto colorOf = [&](int i) { return Color3B(static_cast<GLubyte>(50 + i % COLUMNS * 20), static_cast<GLubyte>(50 + i / COLUMNS * 20), 128); };
+    auto particles = RestingParticles::create(render, COUNT, [&](PUParticle3D* particle, int i) {
+        const auto position = positionOf(i);
+        const Color4F color(colorOf(i));
+        particle->position = Vec3(position.x, position.y, 0);
+        particle->color = Vec4(color.r, color.g, color.b, 1);
+        particle->width = particle->height = particle->depth = 16;
+    });
+    show(particles);
+    for (const int alive : {COUNT, COUNT / 3, COUNT})
+    {
+        particles->setAlive(alive);
+        GoldenRunner::runFrames(1);
+        const auto picture = takePicture();
+        for (int i = 0; i < COUNT; ++i)
+        {
+            const auto problem = checkColor(picture, positionOf(i), i < alive ? colorOf(i) : Color3B::BLACK, StringUtils::format("%s %d of %d", name, i, alive), 1);
+            if (problem.empty())
+                continue;
+            savePicture(picture, std::string("particles_") + name);
+            return problem + "; ";
+        }
+    }
+    return "";
+}
+
+std::string boxesAndSpheresAreDrawn()
+{
+    auto problems = checkParticles("box", PUParticle3DBoxRender::create());
+    problems += checkParticles("sphere", PUSphereRender::create());
+    return problems + checkParticles("image", PUParticle3DQuadRender::create());
+}
+
 CustomShape* createSquare(const std::string& shaders, Texture2D* texture)
 {
     struct Vertex
@@ -3572,6 +4068,208 @@ RefPtr<Texture2D> createPlainTexture(const Color3B& color)
     texture.weakAssign(new Texture2D());
     texture->initWithData(pixels.data(), pixels.size(), backend::PixelFormat::RGBA8888, 4, 4, Size(4, 4));
     return texture;
+}
+
+/** A trail is seen from both sides, also if it belongs to a model. The models around it are still seen from one. */
+std::string trailsHaveTwoSides()
+{
+    const auto texture = createPlainTexture(Color3B::WHITE);
+    const Color3B colors[] = {Color3B(200, 60, 30), Color3B(30, 60, 200)};
+    for (const bool inModel : {false, true})
+    {
+        auto parent = inModel ? static_cast<Node*>(Sprite3D::create()) : Node::create();
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto middle = center() + Vec2(0, i * 80 - 40), way = Vec2(i ? 40 : -40, 0);
+            auto trail = MotionStreak3D::create(1, 1, 40, colors[i], texture);
+            for (const auto& position : {middle - way, middle + way})
+            {
+                trail->setPosition3D(Vec3(position.x, position.y, 0));
+                trail->update(0);
+            }
+            trail->unscheduleUpdate();
+            parent->addChild(trail);
+        }
+        show(parent);
+        GoldenRunner::runFrames(1);
+        const auto picture = takePicture();
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto problem = checkColor(picture, center() + Vec2(0, i * 80 - 40), colors[i], StringUtils::format("the trail to the %s in a %s", i ? "right" : "left", inModel ? "model" : "node"));
+            if (!problem.empty())
+                return problem;
+        }
+        auto renderer = Director::getInstance()->getRenderer();
+        if (renderer->getDepthTest() || renderer->getCullMode() != backend::CullMode::NONE)
+            return "the state is not restored";
+    }
+    return "";
+}
+
+/** Changes vertices all the time and in every way. The picture may only depend on what they are now. */
+std::string changingVerticesStayCorrect(CustomCommand::BufferUsage usage)
+{
+    struct Vertex
+    {
+        Vec3 position;
+        Color4B color;
+    };
+    const bool isStream = usage == CustomCommand::BufferUsage::STREAM;
+    constexpr int HALF = 6, SQUARE = 2 * HALF, MAX_SQUARES = 1500; // All of them are too many for a chunk of a packet.
+    const auto create = [](float y) {
+        auto shape = new CustomShape();
+        shape->init();
+        shape->autorelease();
+        shape->state.weakAssign(new backend::ProgramState(backend::Program::getBuiltinProgram(backend::ProgramType::POSITION_COLOR)));
+        auto layout = shape->state->getVertexLayout();
+        layout->setAttribute("a_position", shape->state->getAttributeLocation("a_position"), backend::VertexFormat::FLOAT3, 0, false);
+        layout->setAttribute("a_color", shape->state->getAttributeLocation("a_color"), backend::VertexFormat::UBYTE4, sizeof(Vec3), true);
+        layout->setLayout(sizeof(Vertex));
+        shape->command.getPipelineDescriptor().programState = shape->state;
+        shape->command.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE);
+        shape->setPosition(center() + Vec2(0, y));
+        return shape;
+    };
+    auto root = Node::create();
+    auto shape = create(-40), other = create(40);
+    shape->command.createVertexBuffer(sizeof(Vertex), SQUARE * MAX_SQUARES, usage);
+    shape->command.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, SQUARE, usage);
+    other->command.setVertexBuffer(shape->command.getVertexBuffer());
+    other->command.setDrawType(CustomCommand::DrawType::ARRAY);
+
+    std::mt19937 random(11);
+    Color3B colors[2];
+    int squares = 0;
+    bool usesIndices = false;
+    std::vector<Vertex> vertices;
+    const auto storeIndices = [&] {
+        unsigned short indices[SQUARE];
+        for (int i = 0; i < SQUARE; ++i)
+            indices[i] = static_cast<unsigned short>((squares - 1) * SQUARE + i);
+        shape->command.updateIndexBuffer(indices, sizeof(indices));
+    };
+    // A stream needs its content in every frame. A node like this one gives it when it is drawn.
+    auto writer = DrawCallback::create([&] {
+        auto buffer = shape->command.getVertexBuffer();
+        const auto size = vertices.size() * sizeof(Vertex);
+        const auto way = random() % 4;
+        if (way == 0)
+        {
+            buffer->updateData(vertices.data(), size);
+        }
+        else
+        {
+            if (way == 1)
+                std::memset(buffer->replaceData(sizeof(Vertex) * HALF), 0, sizeof(Vertex) * HALF); // Nobody draws this.
+            std::memcpy(buffer->replaceData(size, way == 2 ? sizeof(Vertex) : 4), vertices.data(), size);
+        }
+        if (usesIndices)
+            storeIndices();
+        if (random() % 4 == 0)
+            backend::Device::getInstance()->scheduler().flush(); // The draws are in another packet then.
+    });
+    if (isStream)
+        root->addChild(writer);
+    root->addChild(other);
+    root->addChild(shape);
+    show(root);
+
+    const auto fill = [&](Vertex* vertices, int half) {
+        const auto& color = colors[half] = Color3B(random() % 256, random() % 256, random() % 256);
+        const float left = half ? 0.0f : -40.0f;
+        for (const auto& corner : {Vec2(0, -30), Vec2(40, -30), Vec2(0, 30), Vec2(0, 30), Vec2(40, -30), Vec2(40, 30)})
+            *vertices++ = {Vec3(left + corner.x, corner.y, 0), Color4B(color)};
+    };
+    const auto replace = [&](int count) {
+        // All squares are at the same place and the last one is on top.
+        squares = count;
+        vertices.resize(SQUARE * squares);
+        for (int square = 0; square < squares; ++square)
+            for (int half = 0; half < 2; ++half)
+                fill(&vertices[square * SQUARE + half * HALF], half);
+        if (!isStream)
+            shape->command.updateVertexBuffer(vertices.data(), vertices.size() * sizeof(Vertex));
+    };
+    const auto change = [&] {
+        const auto action = squares ? random() % 8 : 0;
+        if (action < 4)
+            replace(random() % 6 ? 1 : 1 + random() % MAX_SQUARES);
+        else if (action == 4)
+        {
+            const int half = random() % 2, first = (squares - 1) * SQUARE + half * HALF;
+            fill(&vertices[first], half);
+            if (!isStream)
+                shape->command.updateVertexBuffer(&vertices[first], first * sizeof(Vertex), HALF * sizeof(Vertex));
+        }
+        else if (action == 5)
+            other->setVisible(!other->isVisible());
+        else if (action == 6)
+            usesIndices = !usesIndices;
+    };
+    for (int step = 0; step < 300; ++step)
+    {
+        for (int i = random() % 3; i >= 0; --i)
+            change();
+        for (auto each : {shape, other})
+            each->command.setVertexDrawInfo(0, SQUARE * squares);
+        shape->command.setDrawType(usesIndices ? CustomCommand::DrawType::ELEMENT : CustomCommand::DrawType::ARRAY);
+        if (usesIndices)
+        {
+            if (!isStream)
+                storeIndices();
+            shape->command.setIndexDrawInfo(0, SQUARE);
+        }
+        if (random() % 3)
+        {
+            GoldenRunner::runFrames(1 + (random() % 4 == 0));
+            continue;
+        }
+
+        const auto picture = takePicture();
+        for (int i = 0; i < (other->isVisible() ? 4 : 2); ++i)
+        {
+            const auto problem = checkColor(picture, center() + Vec2(i % 2 ? 20 : -20, i < 2 ? -40 : 40), colors[i % 2], StringUtils::format("step %d, %d squares%s, half %d of the %s shape", step, squares, usesIndices ? " with indices" : "", i % 2, i < 2 ? "first" : "second"), 1);
+            if (!problem.empty())
+                return problem;
+        }
+    }
+    if (!isStream)
+        return "";
+
+    // Without a content for the frame nothing is drawn, whatever is left of the one before.
+    other->setVisible(true);
+    writer->setVisible(false);
+    GoldenRunner::runFrames(1);
+    const auto picture = takePicture();
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto problem = checkColor(picture, center() + Vec2(i % 2 ? 20 : -20, i < 2 ? -40 : 40), Color3B::BLACK, "a stream of an earlier frame");
+        if (!problem.empty())
+            return problem;
+    }
+#ifndef CC_USE_METAL
+    if (Renderer::getActiveRenderBackend() != RenderBackend::OPENGL)
+        return "";
+    // Other code cannot use what is in a stream, so it does not get the object that all of them share.
+    std::atomic<unsigned int> names[2] = {{1}, {0}};
+    std::atomic<int> calls{0};
+    const RefPtr<CustomShape> ordinary = create(0); // The command does not keep its buffers alive.
+    ordinary->command.createVertexBuffer(sizeof(Vertex), 1, CustomCommand::BufferUsage::DYNAMIC);
+    NativeRenderCommand native;
+    native.init(0, {}, {shape->command.getVertexBuffer(), ordinary->command.getVertexBuffer()}, [&](const backend::NativeRenderContext& context) {
+        for (int i = 0; i < 2; ++i)
+            names[i] = context.getGLBuffer(i);
+        ++calls;
+    });
+    root->addChild(DrawCallback::create([&native] { Director::getInstance()->getRenderer()->addCommand(&native); }));
+    writer->setVisible(true);
+    takePicture(); // Waits until the calls are done.
+    show(Node::create());
+    GoldenRunner::runFrames(1);
+    if (!calls || names[0] || !names[1])
+        return StringUtils::format("%d calls of other code got the buffers %u and %u", calls.load(), names[0].load(), names[1].load());
+#endif
+    return "";
 }
 
 std::string missingInputsHaveDefaults()
@@ -4510,11 +5208,17 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
             {"CustomProgramsAreUsed", customProgramsAreUsed},
             {"SpineArmsReachTheirTargets", spineArmsReachTheirTargets},
             {"SpineClippingIgnoresTheSlotColor", spineClippingIgnoresTheSlotColor},
+            {"SpineColorsAreComputedExactly", spineColorsAreComputedExactly},
             {"SpineColorsReturnWhenAnimationsRepeat", spineColorsReturnWhenAnimationsRepeat},
             {"SpineConstraintsShearOnlyOnce", spineConstraintsShearOnlyOnce},
             {"SpineImagesStayWithTheirSlots", spineImagesStayWithTheirSlots},
+            {"SpineInstancingShowsTheSame", spineInstancingShowsTheSame},
+#if HAS_RENDER_THREAD && CC_ENABLE_CACHE_TEXTURE_DATA
+            {"SpineMeshesReturnAfterContextLoss", spineMeshesReturnAfterContextLoss},
+#endif
             {"SpineNodesCanHaveAShader", spineNodesCanHaveAShader},
             {"SpineSetupPoseHasTwoColors", spineSetupPoseHasTwoColors},
+            {"SpineSkinningShowsTheSame", spineSkinningShowsTheSame},
             {"SpineSkinsHaveTheirOwnBones", spineSkinsHaveTheirOwnBones},
             {"SpineTwoColorsAreUpToDate", spineTwoColorsAreUpToDate},
             {"EngineShadersHaveOnePrecision", engineShadersHaveOnePrecision},
@@ -4522,7 +5226,18 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
 #if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
             {"ContextIsTheNewest", contextIsTheNewest},
 #endif
+#if HAS_RENDER_THREAD
+            {"PerformanceHintCanBeSwitched", performanceHintCanBeSwitched},
+#endif
             {"PointsHaveCoordinates", pointsHaveCoordinates},
+            {"BoxesAndSpheresAreDrawn", boxesAndSpheresAreDrawn},
+            {"TrailsHaveTwoSides", trailsHaveTwoSides},
+            {"ChangingVerticesStayCorrect", [] { return changingVerticesStayCorrect(CustomCommand::BufferUsage::DYNAMIC); }},
+            {"StreamsStayCorrect", [] {
+                 const auto problem = changingVerticesStayCorrect(CustomCommand::BufferUsage::STREAM);
+                 show(Node::create()); // Nodes of the test refer to what is gone now.
+                 return problem;
+             }},
             {"MissingInputsHaveDefaults", missingInputsHaveDefaults},
             {"VertexShadersCanReadTextures", vertexShadersCanReadTextures},
             {"MistakesStayHarmless", mistakesStayHarmless},
@@ -4536,6 +5251,7 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
             {"TextIsDrawnWithImages", textIsDrawnWithImages},
             {"TextIsBlendedExactly", textIsBlendedExactly},
             {"DrawCallsAreSaved", drawCallsAreSaved},
+            {"GpuObjectsDoNotPileUp", gpuObjectsDoNotPileUp},
 #ifndef CC_USE_METAL
             {"VertexArraysAreReused", vertexArraysAreReused},
 #endif

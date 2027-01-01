@@ -26,7 +26,6 @@ THE SOFTWARE.
 ****************************************************************************/
 #pragma once
 
-#include <vector>
 #include "base/CCProtocols.h"
 #include "2d/CCNode.h"
 #include "renderer/CCCustomCommand.h"
@@ -184,7 +183,6 @@ protected:
 
     Vec2* _vertices = nullptr;
     uint8_t* _colorPointer = nullptr;
-    std::vector<V2F_C4B_T2F> _vertexData; ///< The arrays above in the order the shader reads them.
     Tex2F* _texCoords = nullptr;
     unsigned int _vertexCount = 0;
     

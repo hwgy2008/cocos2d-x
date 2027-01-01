@@ -410,6 +410,11 @@ void TextureCubemapBackend::updateFaceData(TextureCubeFace side, void* data)
     recordUpload({0, static_cast<uint32_t>(side), 0, 0, _descriptor.width, _descriptor.height, true, false}, data, bytesFor(_descriptor.width, _descriptor.height));
 }
 
+void TextureCubemapBackend::updateSharedFaceData(TextureCubeFace side, std::shared_ptr<void> data)
+{
+    recordUpload({0, static_cast<uint32_t>(side), 0, 0, _descriptor.width, _descriptor.height, true, false}, data.get(), bytesFor(_descriptor.width, _descriptor.height), data);
+}
+
 std::string TextureBackend::describe() const
 {
     return "texture of " + std::to_string(_descriptor.width) + "x" + std::to_string(_descriptor.height) + " in format " + std::to_string(static_cast<int>(_descriptor.textureFormat));

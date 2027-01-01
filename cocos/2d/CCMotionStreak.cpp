@@ -25,6 +25,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ****************************************************************************/
 #include "2d/CCMotionStreak.h"
+#include <cstring>
 #include "math/CCVertex.h"
 #include "base/CCDirector.h"
 #include "base/ccUtils.h"
@@ -32,6 +33,7 @@ THE SOFTWARE.
 #include "renderer/CCTexture2D.h"
 #include "renderer/CCRenderer.h"
 #include "renderer/ccShaders.h"
+#include "renderer/backend/Buffer.h"
 #include "renderer/backend/ProgramState.h"
 
 NS_CC_BEGIN
@@ -140,18 +142,11 @@ bool MotionStreak::initWithFade(float fade, float minSeg, float stroke, const Co
     _pointState = (float *)malloc(sizeof(float) * _maxPoints);
     _pointVertexes = (Vec2*)malloc(sizeof(Vec2) * _maxPoints);
 
-    const size_t VERTEX_SIZE = sizeof(Vec2) + sizeof(Tex2F) + sizeof(uint8_t) * 4;
-
     _vertexCount = _maxPoints * 2;
     _vertices = (Vec2*)malloc(sizeof(Vec2) * _vertexCount);
     _texCoords = (Tex2F*)malloc(sizeof(Tex2F) * _vertexCount);
     _colorPointer =  (uint8_t*)malloc(sizeof(uint8_t) * 4 * _vertexCount);
-    _customCommand.createVertexBuffer(VERTEX_SIZE, _vertexCount, CustomCommand::BufferUsage::DYNAMIC);
-
-    std::vector<uint8_t> zeros;
-    zeros.resize(VERTEX_SIZE * _vertexCount);
-    std::fill(zeros.begin(), zeros.end(), 0);
-    _customCommand.updateVertexBuffer(zeros.data(), zeros.size());
+    _customCommand.createVertexBuffer(sizeof(V2F_C4B_T2F), _vertexCount, CustomCommand::BufferUsage::STREAM);
 
     setTexture(texture);
     setColor(color);
@@ -285,12 +280,19 @@ void MotionStreak::update(float delta)
     unsigned int newIdx, newIdx2, i, i2;
     unsigned int mov = 0;
 
-    // Update current points
-    for (i = 0; i < _nuPoints; i++)
-    {
-        _pointState[i] -= delta;
+    // The colors are bytes, which may alias everything. The members would be read again after each of them is written.
+    const auto pointCount = _nuPoints;
+    const auto states = _pointState;
+    const auto points = _pointVertexes;
+    const auto vertices = _vertices;
+    const auto colors = _colorPointer;
 
-        if (_pointState[i] <= 0)
+    // Update current points
+    for (i = 0; i < pointCount; i++)
+    {
+        states[i] -= delta;
+
+        if (states[i] <= 0)
             mov++;
         else
         {
@@ -299,32 +301,27 @@ void MotionStreak::update(float delta)
             if (mov > 0)
             {
                 // Move data
-                _pointState[newIdx] = _pointState[i];
+                states[newIdx] = states[i];
 
                 // Move point
-                _pointVertexes[newIdx] = _pointVertexes[i];
+                points[newIdx] = points[i];
 
                 // Move vertices
                 i2 = i * 2;
                 newIdx2 = newIdx * 2;
-                _vertices[newIdx2] = _vertices[i2];
-                _vertices[newIdx2+1] = _vertices[i2+1];
+                vertices[newIdx2] = vertices[i2];
+                vertices[newIdx2+1] = vertices[i2+1];
 
                 // Move color
                 i2 *= 4;
                 newIdx2 *= 4;
-                _colorPointer[newIdx2+0] = _colorPointer[i2+0];
-                _colorPointer[newIdx2+1] = _colorPointer[i2+1];
-                _colorPointer[newIdx2+2] = _colorPointer[i2+2];
-                _colorPointer[newIdx2+4] = _colorPointer[i2+4];
-                _colorPointer[newIdx2+5] = _colorPointer[i2+5];
-                _colorPointer[newIdx2+6] = _colorPointer[i2+6];
+                std::memcpy(colors + newIdx2, colors + i2, 8);
             }else
                 newIdx2 = newIdx * 8;
 
-            const uint8_t op = (uint8_t)(_pointState[newIdx] * 255.0f);
-            _colorPointer[newIdx2+3] = op;
-            _colorPointer[newIdx2+7] = op;
+            const uint8_t op = (uint8_t)(states[newIdx] * 255.0f);
+            colors[newIdx2+3] = op;
+            colors[newIdx2+7] = op;
         }
     }
     _nuPoints -= mov;
@@ -398,7 +395,21 @@ void MotionStreak::draw(Renderer *renderer, const Mat4 &transform, uint32_t flag
         return;
 
     auto drawCount = _nuPoints * 2;
-        
+
+    // Nobody reads the interleaved vertices again, so they are written into the memory that is uploaded, without an array in between.
+    auto vertices = static_cast<V2F_C4B_T2F*>(_customCommand.getVertexBuffer()->replaceData(sizeof(V2F_C4B_T2F) * drawCount, sizeof(V2F_C4B_T2F)));
+    if (!vertices)
+        return;
+    const auto positions = _vertices;
+    const auto colors = reinterpret_cast<const Color4B*>(_colorPointer);
+    const auto texCoords = _texCoords;
+    for (unsigned int i = 0; i < drawCount; ++i)
+    {
+        vertices[i].vertices = positions[i];
+        vertices[i].colors = colors[i];
+        vertices[i].texCoords = texCoords[i];
+    }
+
     _customCommand.init(_globalZOrder, _blendFunc);
     _customCommand.setVertexDrawInfo(0, drawCount);
     renderer->addCommand(&_customCommand);
@@ -409,16 +420,6 @@ void MotionStreak::draw(Renderer *renderer, const Mat4 &transform, uint32_t flag
     const auto& projectionMat = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
     Mat4 finalMat = projectionMat * transform;
     programState->setUniform(_mvpMatrixLocaiton, finalMat.m, sizeof(Mat4));
-
-    _vertexData.resize(drawCount);
-    for (unsigned int i = 0; i < drawCount; ++i)
-    {
-        auto color = &_colorPointer[i * 4];
-        _vertexData[i].vertices = _vertices[i];
-        _vertexData[i].colors = Color4B(color[0], color[1], color[2], color[3]);
-        _vertexData[i].texCoords = _texCoords[i];
-    }
-    _customCommand.updateVertexBuffer(_vertexData.data(), 0, sizeof(_vertexData[0]) * drawCount);
 }
 
 NS_CC_END

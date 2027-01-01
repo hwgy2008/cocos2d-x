@@ -291,6 +291,16 @@ bool Renderer::setMaxFramesAhead(int frames)
     return backend::Device::getInstance()->scheduler().setMaxFramesAhead(frames);
 }
 
+bool Renderer::setPerformanceHintEnabled(bool enabled)
+{
+    return backend::Device::getInstance()->scheduler().performanceHint().setEnabled(enabled);
+}
+
+bool Renderer::isPerformanceHintEnabled() const
+{
+    return backend::Device::getInstance()->scheduler().performanceHint().isEnabled();
+}
+
 void Renderer::startRenderThread(GLView* view)
 {
     s_renderThreadModeFixed = true;
@@ -564,11 +574,6 @@ void Renderer::runCallback(const RenderCommand* command, const std::function<voi
     backend::Device::getInstance()->scheduler().runNativeCallback(callback);
 }
 
-void Renderer::present()
-{
-    _commandBuffer->present();
-}
-
 void Renderer::beginFrame()
 {
     _commandBuffer->beginFrame();
@@ -621,6 +626,7 @@ void Renderer::endFrame()
     static const int MAX_UNUSED_FRAMES = 60;
     _spareStencils.erase(std::remove_if(_spareStencils.begin(), _spareStencils.end(), [](SpareStencil& stencil) { return ++stencil.unusedFrames > MAX_UNUSED_FRAMES; }), _spareStencils.end());
     _commandBuffer->endFrame();
+    backend::Device::getInstance()->scheduler().performanceHint().reportFrame(Director::getInstance()->getAnimationInterval());
 }
 
 void Renderer::clean()

@@ -199,6 +199,15 @@ public:
      */
     bool setMaxFramesAhead(int frames);
 
+    /**
+     * Sets whether the system is told how long the main thread and the render thread work for every frame, and how long a
+     * frame may take, see Director::setAnimationInterval(). It then chooses faster cores and clock rates when frames are
+     * late, and may choose slower ones that need less power when there is time left. Disabled by default.
+     * @return False if the system cannot do this, which changes nothing. Only Android 13 and newer can so far.
+     */
+    bool setPerformanceHintEnabled(bool enabled);
+    bool isPerformanceHintEnabled() const;
+
     /** Moves rendering to its own thread if the mode asks for it and `view` allows it. Called by Director. */
     void startRenderThread(GLView* view);
 
@@ -581,9 +590,8 @@ protected:
     /// Runs user code between draws.
     void runCallback(const RenderCommand* command, const std::function<void()>& callback);
 
-    void present(); /// Shows the frame, for views whose SurfaceHost is driven by the renderer.
     void beginFrame(); /// Indicate the begining of a frame
-    void endFrame(); /// Finish a frame.
+    void endFrame(); /// Finish a frame. Also shows it if the view has a SurfaceHost.
 
     ///Draw the previews queued triangles and flush previous context
     void flush();

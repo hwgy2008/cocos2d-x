@@ -106,6 +106,12 @@ void Buffer::updateData(void* data, std::size_t size)
     CCASSERT(size && size <= _size, "buffer size overflow");
     if (!size || size > _size)
         return;
+    if (_usage == BufferUsage::STREAM)
+    {
+        if (auto memory = replaceData(size))
+            std::memcpy(memory, data, size);
+        return;
+    }
     _contentLost = !recordUpdate(data, 0, size, true);
     _allocated = size;
     storeForRestore(data, 0, size);
@@ -115,21 +121,24 @@ void Buffer::updateSubData(void* data, std::size_t offset, std::size_t size)
 {
     CCASSERT(_allocated != 0, "updateData should be invoke before updateSubData");
     CCASSERT(offset <= _allocated && size <= _allocated - offset, "buffer size overflow");
-    if (offset > _allocated || size > _allocated - offset)
+    CCASSERT(_usage != BufferUsage::STREAM, "the content of a stream can only be replaced as a whole");
+    if (offset > _allocated || size > _allocated - offset || _usage == BufferUsage::STREAM)
         return;
     if (!recordUpdate(data, offset, size, false))
         _contentLost = true;
     storeForRestore(data, offset, size);
 }
 
-void* Buffer::replaceData(std::size_t size)
+void* Buffer::replaceData(std::size_t size, std::size_t stride)
 {
     CCASSERT(size && size <= _size, "buffer size overflow");
-    auto device = size && size <= _size ? recordingDevice("update a buffer") : nullptr;
+    CCASSERT(stride, "vertices have a size");
+    auto device = size && size <= _size && stride ? recordingDevice("update a buffer") : nullptr;
     if (!device)
         return nullptr;
     auto& packet = device->scheduler().packet();
-    auto memory = packet.allocateData(size);
+    const bool isStream = _usage == BufferUsage::STREAM;
+    auto memory = isStream ? packet.allocateStream(_type, size, stride) : packet.allocateData(size);
     auto command = memory ? packet.push<UpdateBufferCommand>() : nullptr;
     _contentLost = !command;
     if (!command)
@@ -139,6 +148,8 @@ void* Buffer::replaceData(std::size_t size)
     command->size = static_cast<uint32_t>(size);
     command->payload = -1;
     command->replaceAll = 1;
+    if (isStream)
+        command->streamChunk = static_cast<uint32_t>(packet.streamChunks(_type).size() - 1);
     _allocated = size;
     return memory;
 }
@@ -169,8 +180,9 @@ void Buffer::restoreAfterContextLoss()
     }
     else if (_allocated)
     {
-        // The owner refills it; until then partial updates must find storage of the old size.
-        if (auto memory = replaceData(_allocated))
+        // The owner refills it; until then partial updates must find storage of the old size. Streams have none.
+        auto memory = _usage == BufferUsage::STREAM ? nullptr : replaceData(_allocated);
+        if (memory)
             std::memset(memory, 0, _allocated);
         _contentLost = true;
     }

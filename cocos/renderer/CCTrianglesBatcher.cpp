@@ -134,8 +134,8 @@ void TrianglesBatcher::init()
     // Compiled now rather than when it is needed in the middle of a game.
     _mergedProgram = device->newProgram(positionTextureColorIndex_vert, positionTextureColorIndex_frag);
 #endif
-    _vertexBuffer = device->newBuffer(Renderer::VBO_SIZE * sizeof(V3F_C4B_T2F), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
-    _indexBuffer = device->newBuffer(Renderer::INDEX_VBO_SIZE * sizeof(unsigned short), backend::BufferType::INDEX, backend::BufferUsage::DYNAMIC);
+    _vertexBuffer = device->newBuffer(Renderer::VBO_SIZE * sizeof(V3F_C4B_T2F), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
+    _indexBuffer = device->newBuffer(Renderer::INDEX_VBO_SIZE * sizeof(unsigned short), backend::BufferType::INDEX, backend::BufferUsage::STREAM);
 }
 
 void TrianglesBatcher::beginFrame()
@@ -387,7 +387,7 @@ bool TrianglesBatcher::prepareMergedProgram()
     layout->setAttribute(backend::ATTRIBUTE_NAME_TEXCOORD, _mergedProgram->getAttributeLocation(backend::Attribute::TEXCOORD), backend::VertexFormat::FLOAT2, offsetof(MergedVertex, vertex.texCoords), false);
     layout->setAttribute("a_textureIndex", _mergedProgram->getAttributeLocation("a_textureIndex"), backend::VertexFormat::FLOAT, offsetof(MergedVertex, textureIndex), false);
     layout->setLayout(sizeof(MergedVertex));
-    _mergedVertexBuffer = backend::Device::getInstance()->newBuffer(Renderer::VBO_SIZE * sizeof(MergedVertex), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
+    _mergedVertexBuffer = backend::Device::getInstance()->newBuffer(Renderer::VBO_SIZE * sizeof(MergedVertex), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
     return true;
 }
 

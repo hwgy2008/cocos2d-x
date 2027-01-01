@@ -255,13 +255,28 @@ bool TextureCube::uploadFaces()
             }
         }
 
-        _texture->updateFaceData(static_cast<backend::TextureCubeFace>(i), useData);
-        
-        if (cData != pData)
-            free(cData);
+        // Nobody needs the pixels afterwards, so the texture takes them over instead of copying them.
+        std::shared_ptr<void> pixels;
+        if (useData != pData)
+        {
+            pixels.reset(useData, free);
+            if (pData != img->getData())
+                free(pData);
+        }
+        else if (pData != img->getData())
+        {
+            pixels.reset(pData, free);
+        }
+        else
+        {
+            img->shareData();
+            pixels = img->getSharedData();
+        }
 
-        if (pData != img->getData())
-            free(pData);
+        if (pixels)
+            _texture->updateSharedFaceData(static_cast<backend::TextureCubeFace>(i), pixels);
+        else
+            _texture->updateFaceData(static_cast<backend::TextureCubeFace>(i), useData);
     }
 
     return true;

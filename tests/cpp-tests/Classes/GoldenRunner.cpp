@@ -28,6 +28,10 @@
 #include "OperationBench.h"
 #include "InputCheck.h"
 #include "BaseTest.h"
+#include "Particle3D/CCParticle3DRender.h"
+#include "Particle3D/CCParticleSystem3D.h"
+#include "Particle3D/PU/CCPUParticleSystem3D.h"
+#include "Particle3D/PU/CCPURender.h"
 #include "2d/CCFontAtlasCache.h"
 #include "controller.h"
 #include "testResource.h"
@@ -37,6 +41,8 @@
 #endif
 #if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
 #include <EGL/egl.h>
+#include <dirent.h>
+#include <sched.h>
 #include <unistd.h>
 #include "platform/android/jni/JniHelper.h"
 #if __has_include("renderer/backend/SurfaceHost.h")
@@ -55,6 +61,10 @@
 #endif
 #if COCOS2D_VERSION >= 0x00040000 && defined(CC_USE_VULKAN)
 #include "../../backend-tests/VKChecker.h"
+#endif
+#if __has_include(<spine/PlayMode.h>)
+#include <spine/spine-cocos2dx.h>
+#define HAS_SPINE_MODES 1
 #endif
 #include <algorithm>
 #include <atomic>
@@ -570,6 +580,208 @@ Scene* battle()
     return scene;
 }
 
+// The scenes below have vertices that are different in every frame. They are only there with CC_GOLDEN_COUNT, too.
+
+/** Trails that grow, turn and shrink. */
+Scene* streaks()
+{
+    const int count = atoi(GoldenRunner::option("CC_GOLDEN_COUNT", "0").c_str());
+    auto scene = Scene::create();
+    for (int i = 0; i < count; ++i)
+    {
+        auto streak = MotionStreak::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<GLubyte>(i * 37), static_cast<GLubyte>(i * 91 + 80), 200), s_streak);
+        streak->setFastMode(i % 2 == 0);
+        const auto center = gridPosition(i, 20) + Vec2(0.0f, 20.0f);
+        float time = i * 0.1f;
+        streak->setPosition(center);
+        streak->schedule([streak, center, time](float dt) mutable {
+            time += dt;
+            // It waits from time to time, then the end of the trail catches up.
+            const float angle = std::max(0.0f, std::fmod(time, 3.0f) - 1.0f) * 5.0f;
+            streak->setPosition(center + Vec2(std::cos(angle), std::sin(angle * 1.3f)) * 40.0f);
+        }, "move");
+        scene->addChild(streak);
+    }
+    return scene;
+}
+
+/** The same in 3D, where a trail does not turn. */
+Scene* streaks3D()
+{
+    const int count = atoi(GoldenRunner::option("CC_GOLDEN_COUNT", "0").c_str());
+    auto scene = Scene::create();
+    for (int i = 0; i < count; ++i)
+    {
+        auto streak = MotionStreak3D::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<GLubyte>(i * 37), static_cast<GLubyte>(i * 91 + 80), 200), s_streak);
+        streak->setSweepAxis(Vec3::UNIT_Y);
+        const auto center = gridPosition(i, 20) + Vec2(0.0f, 20.0f);
+        float time = i * 0.1f;
+        streak->setPosition3D(Vec3(center.x, center.y, 0.0f));
+        streak->schedule([streak, center, time](float dt) mutable {
+            time += dt;
+            const float angle = std::max(0.0f, std::fmod(time, 3.0f) - 1.0f) * 5.0f;
+            streak->setPosition3D(Vec3(center.x + std::cos(angle) * 40.0f, center.y + std::sin(angle * 1.3f) * 40.0f, 0.0f));
+        }, "move");
+        scene->addChild(streak);
+    }
+    return scene;
+}
+
+Camera* addCameraForParticles(Scene* scene)
+{
+    const auto size = Director::getInstance()->getWinSize();
+    auto camera = Camera::createPerspective(30.0f, size.width / size.height, 1.0f, 1000.0f);
+    camera->setPosition3D(Vec3(0.0f, 0.0f, 100.0f));
+    camera->lookAt(Vec3::ZERO, Vec3::UNIT_Y);
+    camera->setCameraFlag(CameraFlag::USER1);
+    scene->addChild(camera);
+    return camera;
+}
+
+/** About 200 particles. `render` draws at most 40 of them instead of the class that the script names. */
+void addParticles(Scene* scene, const Vec3& position, PURender* render = nullptr)
+{
+    auto system = PUParticleSystem3D::create("Particle3D/scripts/lineStreak.pu");
+    for (auto child : system->getChildren())
+    {
+        auto technique = dynamic_cast<PUParticleSystem3D*>(child);
+        if (!technique || !render)
+            continue;
+        technique->setRender(render);
+        technique->setParticleQuota(40);
+    }
+    system->setPosition3D(position);
+    system->setCameraMask(static_cast<unsigned short>(CameraFlag::USER1));
+    system->startParticleSystem();
+    scene->addChild(system);
+}
+
+Scene* particles3D()
+{
+    const int count = atoi(GoldenRunner::option("CC_GOLDEN_COUNT", "0").c_str()) / 10;
+    auto scene = Scene::create();
+    addCameraForParticles(scene);
+    for (int i = 0; i < count; ++i)
+        addParticles(scene, Vec3((i % 10 - 4.5f) * 7.0f, (i / 10 % 5 - 2.0f) * 10.0f, 0.0f));
+    return scene;
+}
+
+/** Another number of them is alive in every frame. */
+class ChangingParticles : public ParticleSystem3D
+{
+public:
+    static ChangingParticles* create(int count)
+    {
+        auto system = new ChangingParticles();
+        system->autorelease();
+        system->setParticleQuota(count);
+        for (int i = 0; i < count; ++i)
+        {
+            auto particle = new Particle3D();
+            particle->position = Vec3((i % 8 - 3.5f) * 2.0f, (i / 8 - 1.5f) * 2.0f, 0.0f);
+            particle->color = Vec4(1.0f, (i % 5) / 4.0f, (i % 3) / 2.0f, 1.0f);
+            particle->width = 1.0f + i % 3 * 0.4f;
+            particle->height = 1.8f;
+            particle->lb_uv = Vec2::ZERO;
+            particle->rt_uv = Vec2::ONE;
+            system->_particlePool.addData(particle);
+        }
+        system->setRender(Particle3DQuadRender::create("Images/fire.png"));
+        system->setCameraMask(static_cast<unsigned short>(CameraFlag::USER1));
+        system->scheduleUpdate();
+        return system;
+    }
+
+    void update(float) override
+    {
+        _particlePool.lockAllDatas();
+        _alive = (_alive * 7 + 5) % getParticleQuota() + 1;
+        for (unsigned int i = 0; i < _alive; ++i)
+            _particlePool.createData();
+    }
+
+    int getAliveParticleCount() const override { return static_cast<int>(_alive); }
+
+private:
+    ~ChangingParticles() override { _particlePool.removeAllDatas(); }
+
+    unsigned int _alive = 0;
+};
+
+/** Every class that draws particles, and every type of the one for images. */
+Scene* particleShapes()
+{
+    auto scene = Scene::create();
+    addCameraForParticles(scene);
+    const std::string image = "Images/fire.png";
+    using Quad = PUParticle3DQuadRender;
+    int place = 0;
+    const auto nextPlace = [&place] {
+        const auto position = Vec3((place % 4 - 1.5f) * 18.0f, (place / 4 - 1.0f) * 16.0f, 0.0f);
+        ++place;
+        return position;
+    };
+    for (auto type : {Quad::POINT, Quad::ORIENTED_COMMON, Quad::ORIENTED_SELF, Quad::ORIENTED_SHAPE, Quad::PERPENDICULAR_COMMON, Quad::PERPENDICULAR_SELF})
+    {
+        auto render = Quad::create(image);
+        render->setType(type);
+        render->setRotateType(place % 2 ? Quad::VERTEX : Quad::TEXTURE_COORDS);
+        render->setOrigin(place % 3 ? Quad::CENTER : Quad::BOTTOM_LEFT);
+        render->setCommonDirection(Vec3(0.3f, 1.0f, 0.5f));
+        addParticles(scene, nextPlace(), render);
+    }
+    addParticles(scene, nextPlace(), PUSphereRender::create(image));
+    addParticles(scene, nextPlace(), PUParticle3DBoxRender::create(image));
+    auto changing = ChangingParticles::create(32);
+    changing->setPosition3D(nextPlace());
+    scene->addChild(changing);
+    return scene;
+}
+
+#if HAS_SPINE_MODES
+/** The same skeletons in one of the modes of spine. What it prepares while they are shown is finished before anything is measured. */
+Scene* skeletons(spine::PlayMode mode)
+{
+    spine::SpineConfig config;
+    config.mode = mode;
+    config.shareData = true; // or nothing is cached
+    spine::SpinePlayback::configure("spine/raptor-pro.json", config);
+    auto root = Node::create();
+    std::vector<spine::SkeletonAnimation*> nodes;
+    for (int i = 0; i < 100; ++i)
+    {
+        auto node = spine::SkeletonAnimation::createWithJsonFile("spine/raptor-pro.json", "spine/raptor.atlas", 1);
+        node->setAnimation(0, "jump", true);
+        node->update(i * 0.013f);
+        node->setScale(0.08f * atof(GoldenRunner::option("CC_GOLDEN_SPINE", "1").c_str()));
+        node->setPosition(gridPosition(i, 20));
+        root->addChild(node);
+        nodes.push_back(node);
+    }
+    spine::SpinePlayback::clearConfig();
+
+    auto preparation = Scene::create();
+    preparation->addChild(root);
+    Director::getInstance()->replaceScene(preparation);
+    const auto isPreparing = [](spine::SkeletonAnimation* node) {
+        const auto reason = node->getPlayStatus().reason;
+        return reason != spine::PlayReason::None && reason != spine::PlayReason::DeviceUnsupported;
+    };
+    int frames = 0;
+    do
+        runFrames(1);
+    while (++frames < 1000 && std::any_of(nodes.begin(), nodes.end(), isPreparing));
+    const auto status = nodes.front()->getPlayStatus();
+    cocos2d::log("[golden] skeletons in mode %d are drawn in mode %d for reason %d after %d frames", static_cast<int>(mode), static_cast<int>(status.active), static_cast<int>(status.reason), frames);
+    auto scene = Scene::create();
+    root->retain();
+    root->removeFromParentAndCleanup(false);
+    scene->addChild(root);
+    root->release();
+    return scene;
+}
+#endif
+
 struct Workload
 {
     const char* name;
@@ -596,8 +808,14 @@ const std::vector<Workload>& workloads()
         {"UIListGrouped", [] { return uiList(true); }},
         {"Streaming", streaming},
     };
-    if (GoldenRunner::option("CC_GOLDEN_COUNT", "0") != "0" && std::string(list.back().name) != "Battle")
+    if (GoldenRunner::option("CC_GOLDEN_COUNT", "0") != "0" && std::string(list.back().name) == "Streaming")
+    {
         list.push_back({"Battle", battle});
+        list.push_back({"Streaks", streaks});
+        list.push_back({"Particles3D", particles3D});
+        list.push_back({"ParticleShapes", particleShapes});
+        list.push_back({"Trails3D", streaks3D});
+    }
     return list;
 }
 
@@ -1165,15 +1383,40 @@ private:
         return true;
     }
 
+    /** The cores of a phone differ in speed, and which ones are used differs from start to start. This keeps every thread on some of them. */
+    void useCores()
+    {
+#if CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID
+        const auto mask = std::strtoul(GoldenRunner::option("CC_GOLDEN_CORES", "0").c_str(), nullptr, 16);
+        if (!mask)
+            return;
+        cpu_set_t cores;
+        CPU_ZERO(&cores);
+        for (int core = 0; core < 32; ++core)
+            if (mask & (1ul << core))
+                CPU_SET(core, &cores);
+        int failed = 0;
+        if (auto tasks = opendir("/proc/self/task"))
+        {
+            while (auto task = readdir(tasks))
+                if (const int id = std::atoi(task->d_name))
+                    failed += sched_setaffinity(id, sizeof(cores), &cores) != 0;
+            closedir(tasks);
+        }
+        log("cores %lx failed=%d now on %d\n", mask, failed, sched_getcpu());
+#endif
+    }
+
     void measure(int index, const std::string& name)
     {
         using Clock = std::chrono::steady_clock;
+        useCores();
         runFrames(60);
         if (runPaced(index, name))
             return;
         measureSwapBuffers();
         std::vector<double> times, cpu;
-        const double processBegin = processCpuTime();
+        const double processBegin = processCpuTime(), threadBegin = threadCpuTime();
         auto director = Director::getInstance();
         // A profiler wants nothing but the part where CPU time is measured.
         const bool cpuOnly = GoldenRunner::option("CC_GOLDEN_CPU_ONLY", "0") == "1";
@@ -1185,6 +1428,8 @@ private:
             times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - begin).count());
         }
         const double processPerFrame = (processCpuTime() - processBegin) / _frames;
+        // A driver may put off work until the buffers are swapped, so this is measured with it and without waiting for the GPU.
+        const double threadPerFrame = (threadCpuTime() - threadBegin) / _frames;
         s_drainGpu = true;
         runFrames(3);
         const double showBegin = s_showCpuTime;
@@ -1208,9 +1453,9 @@ private:
         std::sort(times.begin(), times.end());
         std::sort(cpu.begin(), cpu.end());
         auto at = [&](double q) { return times[static_cast<size_t>((times.size() - 1) * q)]; };
-        log("bench %d %s draws=%d verts=%d frame med=%.0f p95=%.0f p99=%.0f max=%.0f | main-cpu med=%.0f | process-cpu avg=%.0f us | main thread in SwapBuffers avg=%.0f us\n", index, name.c_str(),
+        log("bench %d %s draws=%d verts=%d frame med=%.0f p95=%.0f p99=%.0f max=%.0f | main-cpu med=%.0f | process-cpu avg=%.0f us | main thread in SwapBuffers avg=%.0f us | whole main thread avg=%.0f us\n", index, name.c_str(),
             static_cast<int>(director->getRenderer()->getDrawnBatches()), static_cast<int>(director->getRenderer()->getDrawnVertices()),
-            at(0.5), at(0.95), at(0.99), at(1.0), cpu[cpu.size() / 2], processPerFrame, showPerFrame);
+            at(0.5), at(0.95), at(0.99), at(1.0), cpu[cpu.size() / 2], processPerFrame, showPerFrame, threadPerFrame);
 #if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32
         if (GoldenRunner::option("CC_GOLDEN_PROBE", "0") == "1")
             probe(name, cpu[cpu.size() / 2]);
@@ -1642,6 +1887,11 @@ int GoldenRunner::run()
     // With 0 the two threads never work at the same time, which shows what their overlap costs.
     director->getRenderer()->setMaxFramesAhead(atoi(option("CC_GOLDEN_AHEAD", "1").c_str()));
 #endif
+#if __has_include("renderer/backend/thread/PerformanceHint.h")
+    // A run on a system without performance hints must not count as one with them.
+    if (option("CC_GOLDEN_HINT", "0") == "1" && !director->getRenderer()->setPerformanceHintEnabled(true))
+        exit(77);
+#endif
     director->setDisplayStats(false);
     if (option("CC_GOLDEN_VSYNC", "0") != "1")
         disableAndroidVerticalSync();
@@ -1671,6 +1921,15 @@ int GoldenRunner::run()
         session.runCase(std::string("Workload/") + workload.name, workload.create, nullptr);
     if (option("CC_GOLDEN_PROBE", "0") == "1")
         session.runCase("Workload/SmallInterface", smallInterface, nullptr);
+#if HAS_SPINE_MODES
+    if (option("CC_GOLDEN_SPINE", "0") != "0")
+    {
+        session.runCase("Workload/SpineExact", [] { return skeletons(spine::PlayMode::Exact); }, nullptr);
+        session.runCase("Workload/SpineCached", [] { return skeletons(spine::PlayMode::Cached); }, nullptr);
+        session.runCase("Workload/SpineGpuSkinned", [] { return skeletons(spine::PlayMode::GpuSkinned); }, nullptr);
+        session.runCase("Workload/SpineGpuInstanced", [] { return skeletons(spine::PlayMode::GpuInstanced); }, nullptr);
+    }
+#endif
     if (session.bench())
     {
         session.runLimit("Limit/NonBatchSprites", 0.8f);

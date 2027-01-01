@@ -59,6 +59,7 @@ public:
      * @param data Specifies a pointer to the new data that will be copied into the data store.
      * @param offset Specifies the offset into the buffer object's data store where data replacement will begin, measured in bytes.
      * @param size Specifies the size in bytes of the data store region being replaced.
+     * @note Not possible with BufferUsage::STREAM.
      * @see `updateData(void* data, unsigned int size)`
      */
     void updateSubData(void* data, std::size_t offset, std::size_t size);
@@ -66,9 +67,11 @@ public:
     /**
      * Same as updateData without the copy: the caller writes the new content into the returned memory.
      * @param size Specifies the size in bytes of the new content.
+     * @param stride Bytes of one vertex. BufferUsage::STREAM buffers with the same one can be drawn one after the other without
+     *               setting the vertex attributes again. It has no other effect.
      * @return Memory to fill completely before calling any other backend function, nullptr if memory is exhausted.
      */
-    void* replaceData(std::size_t size);
+    void* replaceData(std::size_t size, std::size_t stride = 16);
 
     /**
      * By default, static buffer data will automatically stored when it comes to foreground.

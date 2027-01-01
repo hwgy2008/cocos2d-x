@@ -145,12 +145,8 @@ public:
     void endRenderPass();
 
     /**
-     * Shows the frame if the window is driven by the renderer. Call after the last draw of a frame.
-     */
-    void present();
-
-    /**
-     * Hands the recorded frame over to be executed as soon as possible.
+     * Ends the frame and hands it over to be executed as soon as possible. It is shown then if the window is driven by the
+     * renderer. Call after the last draw of every frame.
      */
     void endFrame();
 

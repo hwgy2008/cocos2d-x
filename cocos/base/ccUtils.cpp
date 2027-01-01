@@ -376,6 +376,7 @@ Sprite* createSpriteFromBase64(const char* base64String)
         return nullptr;
     }
 
+    image->shareData();
     Texture2D *texture = new (std::nothrow) Texture2D();
     texture->initWithImage(image);
     texture->setAliasTexParameters();

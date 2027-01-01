@@ -28,7 +28,6 @@ THE SOFTWARE.
 #include "base/CCProtocols.h"
 #include "2d/CCNode.h"
 #include "renderer/CCCustomCommand.h"
-#include "renderer/CCCallbackCommand.h"
 
 #include <vector>
 
@@ -207,8 +206,6 @@ protected:
 private:
     CC_DISALLOW_COPY_AND_ASSIGN(MotionStreak3D);
 
-    CallbackCommand _beforeCommand;
-    CallbackCommand _afterCommand;
     backend::UniformLocation _locMVP;
     backend::UniformLocation _locTexture;
 

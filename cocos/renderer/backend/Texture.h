@@ -278,6 +278,9 @@ public:
      */
     void updateFaceData(TextureCubeFace side, void* data);
 
+    /** Same as updateFaceData without the copy, see Texture2DBackend::updateSharedData. */
+    void updateSharedFaceData(TextureCubeFace side, std::shared_ptr<void> data);
+
 private:
     friend class Device;
     explicit TextureCubemapBackend(const TextureDescriptor& descriptor)

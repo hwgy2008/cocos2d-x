@@ -55,7 +55,7 @@ bool SkeletonNode::init()
     SkeletonNode::setProgramState(programState);
     CC_SAFE_RELEASE(programState);
 
-    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 8, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 8, cocos2d::CustomCommand::BufferUsage::STREAM);
     _customCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, 12, cocos2d::CustomCommand::BufferUsage::STATIC);
     unsigned short indices[12] = {0, 1, 2,
                                  1, 3, 2,
@@ -268,7 +268,7 @@ void SkeletonNode::batchDrawAllSubBones()
             for (int corner : {0, 1, 2, 0, 2, 3})
                 indices.push_back(static_cast<unsigned short>(bone * 4 + corner));
         }
-        _batchBoneCommand.createVertexBuffer(sizeof(VertexData), _batchedVeticesCount, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+        _batchBoneCommand.createVertexBuffer(sizeof(VertexData), _batchedVeticesCount, cocos2d::CustomCommand::BufferUsage::STREAM);
         _batchBoneCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, indices.size(), cocos2d::CustomCommand::BufferUsage::STATIC);
         _batchBoneCommand.updateIndexBuffer(indices.data(), sizeof(indices[0]) * indices.size());
     }

@@ -36,13 +36,23 @@ struct GLVertexArray
 {
     uint32_t layoutId = 0;
     GLuint id = 0;            ///< 0 if the buffer was drawn with this layout only once.
-    uint32_t indexBuffer = 0; ///< The serial of the one that is bound to it.
+    uint64_t indexBuffer = 0; ///< The serial of the one that is bound to it.
+};
+
+/** Has the contents of streams, everything that is in one chunk of a packet. */
+struct GLStreamBlock
+{
+    GLuint id = 0;
+    uint64_t serial = 0; ///< See GLBuffer.
+    uint32_t capacity = 0;
+    uint64_t lastFrame = 0; ///< Until this one ends, draws can need what is in it.
 };
 
 struct GLBuffer : CommonBuffer
 {
-    GLuint id = 0;
-    uint32_t serial = 0; ///< Unique, unlike the id and the handle, which can both be used again.
+    GLuint id = 0;       ///< A stream has that of the block its content is in, and nothing of its own.
+    uint64_t serial = 0; ///< Unique, unlike the id and the handle, which can both be used again.
+    uint32_t start = 0;  ///< Where the content begins, in bytes. Only streams do not begin at 0.
     GLenum target = 0;
     GLenum usage = 0;
     std::vector<GLVertexArray> vertexArrays; ///< One for every layout it is drawn with.
@@ -153,10 +163,16 @@ private:
     void invalidateState();
 
     void bindBuffer(GLenum target, GLuint id);
+    void deleteBuffer(GLuint id);
+    /** Gives the contents of all streams of a packet to the driver, each chunk with one upload. */
+    void uploadStreams(const FramePacket& packet);
+    /** Call when the packet has been executed. Also frees blocks that were not needed for some time. */
+    void finishStreams();
     void bindVertexArray(GLuint id);
     void deleteVertexArray(const GLVertexArray& vertexArray);
     bool useVertexArray(const ResolvedDraw& draw);
-    uint32_t specifyAttributes(const VertexLayoutData& layout);
+    /** `start` is where the vertices begin in the buffer that is bound, in bytes. */
+    uint32_t specifyAttributes(const VertexLayoutData& layout, uint32_t start);
     /** Binds a texture for draws. The unit does not become the active one if it had the texture already. */
     void bindTexture(uint32_t unit, const GLTexture& texture);
     /** Makes a texture the one that calls like glTexSubImage2D() change, which is that of the active unit. */
@@ -168,8 +184,10 @@ private:
     void setColorWrite(ColorWriteMask mask);
     void setDepthWrite(bool enabled);
     void applyState(const ResolvedDraw& draw);
+    /** Whether the attributes of the default vertex array are already right for vertices that begin at `start` in this buffer. */
+    bool hasLayout(const VertexLayoutData& layout, GLuint buffer, uint32_t start) const;
     /** Without a layout, the program takes nothing from the buffer. */
-    void applyLayout(const VertexLayoutData* layout, BufferHandle handle, const GLBuffer& buffer);
+    void applyLayout(const VertexLayoutData* layout, GLuint buffer, uint32_t start);
     void applyTextures(const ResolvedDraw& draw);
     void applyUnits(const ResolvedDraw& draw);
     void applyUniforms(GLProgram& program, const DrawCommand& command);
@@ -194,8 +212,16 @@ private:
     GLint _windowFramebuffer = 0;
     int8_t _windowDrawBufferEnabled = -1; ///< See drawToAttachments(). Belongs to the window, so it outlives other framebuffers.
     bool _hasVertexArrays = false;
-    uint32_t _createdBuffers = 0;
+    uint64_t _createdBuffers = 0;
     bool _hasMaxLevel = false; ///< Whether GL_TEXTURE_MAX_LEVEL is known. OpenGL ES 2 does not have it.
+
+    struct Streams
+    {
+        std::vector<GLStreamBlock> blocks;
+        std::vector<std::size_t> used; ///< Which block has each of the chunks of the packet that is executed.
+    };
+    Streams& streams(BufferType type) { return _streams[type == BufferType::VERTEX ? 0 : 1]; }
+    Streams _streams[2];
 
     // What the context currently has. A negative capability or false "valid" flag means unknown.
     struct
@@ -218,7 +244,8 @@ private:
         uint32_t enabledAttributes;
         bool attributesValid;
         uint32_t layoutId;
-        BufferHandle layoutBuffer;
+        GLuint layoutBuffer;
+        uint32_t layoutStart;
         int8_t drawBufferEnabled;
     } _current;
 };

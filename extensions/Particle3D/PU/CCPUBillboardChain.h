@@ -331,7 +331,6 @@ protected:
     backend::Buffer*        _indexBuffer    = nullptr; //index buffer
     backend::Buffer*        _vertexBuffer   = nullptr; //vertex buffer
 
-    std::vector<VertexInfo> _vertices;
     std::vector<uint16_t>   _indices;
 
     std::string             _texFile;

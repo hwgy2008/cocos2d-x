@@ -81,7 +81,7 @@ void Particle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, Par
     
     if (_vertexBuffer == nullptr){
         size_t stride = sizeof(Particle3DQuadRender::posuvcolor);
-        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 4 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
+        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 4 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
         if (_vertexBuffer == nullptr)
         {
             CCLOG("Particle3DQuadRender::render create vertex buffer failed");
@@ -89,20 +89,20 @@ void Particle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, Par
         }
     }
 
-    if (_indexBuffer == nullptr){
-        _indexBuffer = backend::Device::getInstance()->newBuffer(sizeof(uint16_t) * 6 * particleSystem->getParticleQuota(), backend::BufferType::INDEX, backend::BufferUsage::DYNAMIC);
+    if (_indexBuffer == nullptr || _indexBuffer->isContentLost()){
+        CC_SAFE_RELEASE(_indexBuffer);
+        _indexBuffer = newQuadIndexBuffer(particleSystem->getParticleQuota());
         if (_indexBuffer == nullptr)
         {
             CCLOG("Particle3DQuadRender::render create index buffer failed");
             return;
         }
     }
-    ParticlePool::PoolList activeParticleList = particlePool.getActiveDataList();
-    if (_posuvcolors.size() < activeParticleList.size() * 4)
-    {
-        _posuvcolors.resize(activeParticleList.size() * 4);
-        _indexData.resize(activeParticleList.size() * 6);
-    }
+    const ParticlePool::PoolList &activeParticleList = particlePool.getActiveDataList();
+    // Written into the memory that is uploaded, without an array in between.
+    auto vertices = static_cast<posuvcolor*>(_vertexBuffer->replaceData(activeParticleList.size() * 4 * sizeof(posuvcolor)));
+    if (vertices == nullptr)
+        return;
 
     auto camera = Camera::getVisitingCamera();
     auto cameraMat = camera->getNodeToWorldTransform();
@@ -123,40 +123,26 @@ void Particle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, Par
         Vec3 halfheight = particle->height * 0.5f * up;
         //transform.transformPoint(particle->position, &position);
         position = particle->position;
-        _posuvcolors[vertexindex].position = (position + (- halfwidth - halfheight));
-        _posuvcolors[vertexindex].color = particle->color;
-        _posuvcolors[vertexindex].uv.set(particle->lb_uv);
+        vertices[vertexindex].position = (position + (- halfwidth - halfheight));
+        vertices[vertexindex].color = particle->color;
+        vertices[vertexindex].uv.set(particle->lb_uv);
 
-        _posuvcolors[vertexindex + 1].position = (position + (halfwidth - halfheight));
-        _posuvcolors[vertexindex + 1].color = particle->color;
-        _posuvcolors[vertexindex + 1].uv.set(particle->rt_uv.x, particle->lb_uv.y);
-        
-        _posuvcolors[vertexindex + 2].position = (position + (- halfwidth + halfheight));
-        _posuvcolors[vertexindex + 2].color = particle->color;
-        _posuvcolors[vertexindex + 2].uv.set(particle->lb_uv.x, particle->rt_uv.y);
-        
-        _posuvcolors[vertexindex + 3].position = (position + (halfwidth + halfheight));
-        _posuvcolors[vertexindex + 3].color = particle->color;
-        _posuvcolors[vertexindex + 3].uv.set(particle->rt_uv);
-        
-        
-        _indexData[index] = vertexindex;
-        _indexData[index + 1] = vertexindex + 1;
-        _indexData[index + 2] = vertexindex + 3;
-        _indexData[index + 3] = vertexindex;
-        _indexData[index + 4] = vertexindex + 3;
-        _indexData[index + 5] = vertexindex + 2;
-        
+        vertices[vertexindex + 1].position = (position + (halfwidth - halfheight));
+        vertices[vertexindex + 1].color = particle->color;
+        vertices[vertexindex + 1].uv.set(particle->rt_uv.x, particle->lb_uv.y);
+
+        vertices[vertexindex + 2].position = (position + (- halfwidth + halfheight));
+        vertices[vertexindex + 2].color = particle->color;
+        vertices[vertexindex + 2].uv.set(particle->lb_uv.x, particle->rt_uv.y);
+
+        vertices[vertexindex + 3].position = (position + (halfwidth + halfheight));
+        vertices[vertexindex + 3].color = particle->color;
+        vertices[vertexindex + 3].uv.set(particle->rt_uv);
+
         index += 6;
         vertexindex += 4;
     }
-    
-    _posuvcolors.erase(_posuvcolors.begin() + vertexindex, _posuvcolors.end());
-    _indexData.erase(_indexData.begin() + index, _indexData.end());
-    
-    _vertexBuffer->updateData(&_posuvcolors[0], vertexindex * sizeof(_posuvcolors[0]));
-    _indexBuffer->updateData(&_indexData[0], index * sizeof(_indexData[0]));
-    
+
     float depthZ = -(viewMat.m[2] * transform.m[12] + viewMat.m[6] * transform.m[13] + viewMat.m[10] * transform.m[14] + viewMat.m[14]);
 
     _beforeCommand.init(depthZ);
@@ -372,6 +358,30 @@ Particle3DRender::Particle3DRender()
 
 Particle3DRender::~Particle3DRender()
 {
+}
+
+backend::Buffer* Particle3DRender::newIndexBuffer(std::vector<uint16_t>& indices)
+{
+    const auto size = indices.size() * sizeof(indices[0]);
+    auto buffer = backend::Device::getInstance()->newBuffer(size, backend::BufferType::INDEX, backend::BufferUsage::STATIC);
+    if (buffer)
+    {
+        buffer->usingDefaultStoredData(false);
+        buffer->updateData(indices.data(), size);
+    }
+    return buffer;
+}
+
+backend::Buffer* Particle3DRender::newQuadIndexBuffer(unsigned int quadCount)
+{
+    std::vector<uint16_t> indices;
+    indices.reserve(quadCount * 6);
+    for (unsigned int i = 0; i < quadCount; ++i)
+    {
+        for (int corner : {0, 1, 3, 0, 3, 2})
+            indices.push_back(static_cast<uint16_t>(i * 4 + corner));
+    }
+    return newIndexBuffer(indices);
 }
 
 void Particle3DRender::copyAttributesTo (Particle3DRender *render)

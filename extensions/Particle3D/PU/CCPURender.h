@@ -97,8 +97,13 @@ protected:
     backend::Buffer*            _indexBuffer    = nullptr; //index buffer
     backend::Buffer*            _vertexBuffer   = nullptr; // vertex buffer
 
-    std::vector<VertexInfo>     _vertices;
-    std::vector<uint16_t> _indices;
+    std::vector<VertexInfo>     _vertices; ///< Only for renders that are written outside of the engine. The others use replaceVertices().
+    std::vector<uint16_t> _indices; ///< See _vertices.
+
+    /** Memory for the vertices of this frame. All of it has to be written. Returns nullptr if there is none. */
+    VertexInfo* replaceVertices(std::size_t count);
+    /** Draws the first indices with the vertices of this frame. */
+    void addMeshCommand(Renderer* renderer, unsigned int indexCount);
 
     std::string _texFile;
 
@@ -179,8 +184,7 @@ protected:
 
     void getOriginOffset(int &offsetX, int &offsetY);
     void determineUVCoords(PUParticle3D *particle);
-    void fillVertex(unsigned short index, const Vec3 &pos, const Vec4 &color, const Vec2 &uv);
-    void fillTriangle(unsigned short index, unsigned short v0, unsigned short v1, unsigned short v2);
+    void fillVertex(VertexInfo &vertex, const Vec3 &pos, const Vec4 &color, const Vec2 &uv);
 
 protected:
 
@@ -236,7 +240,7 @@ CC_CONSTRUCTOR_ACCESS:
 
 protected:
 
-    void reBuildIndices(unsigned short count);
+    void reBuildIndices(unsigned int count);
 };
 
 class CC_DLL PUSphereRender : public PUParticle3DEntityRender
@@ -256,13 +260,13 @@ CC_CONSTRUCTOR_ACCESS:
 
 protected:
 
-    void buildBuffers(unsigned short count);
+    void buildBuffers(unsigned int count);
 
 protected:
 
     unsigned short _numberOfRings;
     unsigned short _numberOfSegments;
-    std::vector<VertexInfo> _vertexTemplate;
+    std::vector<VertexInfo> _vertexTemplate; ///< Of one sphere, all are equal.
 };
 
 NS_CC_END

@@ -25,6 +25,7 @@
  ****************************************************************************/
 #include "extensions/Particle3D/PU/CCPUBillboardChain.h"
 #include <stddef.h> // offsetof
+#include <algorithm>
 #include "base/ccTypes.h"
 #include "extensions/Particle3D/PU/CCPUParticleSystem3D.h"
 #include "base/CCDirector.h"
@@ -164,8 +165,6 @@ void PUBillboardChain::setupBuffers()
 
         size_t stride = sizeof(VertexInfo);
         _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * _chainElementList.size() * 2, backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
-        VertexInfo vi = {Vec3(0.0f, 0.0f, 0.0f), Vec2(0.0f, 0.0f), Vec4::ONE};
-        _vertices.resize(_chainElementList.size() * 2, vi);
 
         _indexBuffer = backend::Device::getInstance()->newBuffer(_chainCount * _maxElementsPerChain * 6 * sizeof(uint16_t), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
 
@@ -414,8 +413,13 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
     if (!_vertexContentDirty && !_vertexBuffer->isContentLost())
         return;
 
+    // Written into the memory that is uploaded, without an array in between.
+    const size_t vertexCount = _chainElementList.size() * 2;
+    auto vertices = static_cast<VertexInfo*>(_vertexBuffer->replaceData(vertexCount * sizeof(VertexInfo)));
+    if (vertices == nullptr)
+        return;
     VertexInfo vi = {Vec3(0.0f, 0.0f, 0.0f), Vec2(0.0f, 0.0f), Vec4::ONE};
-    _vertices.assign(_vertices.size(), vi);
+    std::fill_n(vertices, vertexCount, vi);
     //HardwareVertexBufferSharedPtr pBuffer =
     //	_vertexData->vertexBufferBinding->getBuffer(0);
     //void* pBufferStart = pBuffer->lock(HardwareBuffer::HBL_DISCARD);
@@ -492,7 +496,7 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                 //*pFloat++ = pos0.x;
                 //*pFloat++ = pos0.y;
                 //*pFloat++ = pos0.z;
-                _vertices[vertexIndex + 0].position = pos0;
+                vertices[vertexIndex + 0].position = pos0;
 
 
                 //pBase = static_cast<void*>(pFloat);
@@ -503,7 +507,7 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                     //Root::getSingleton().convertColourValue(elem.colour, pCol);
                     //pCol++;
                     //pBase = static_cast<void*>(pCol);
-                    _vertices[vertexIndex + 0].color = elem.color;
+                    vertices[vertexIndex + 0].color = elem.color;
                 }
 
                 if (_useTexCoords)
@@ -513,15 +517,15 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                     {
                         //*pFloat++ = elem.texCoord;
                         //*pFloat++ = _otherTexCoordRange[0];
-                        _vertices[vertexIndex + 0].uv.x = elem.texCoord;
-                        _vertices[vertexIndex + 0].uv.y = _otherTexCoordRange[0];
+                        vertices[vertexIndex + 0].uv.x = elem.texCoord;
+                        vertices[vertexIndex + 0].uv.y = _otherTexCoordRange[0];
                     }
                     else
                     {
                         //*pFloat++ = _otherTexCoordRange[0];
                         //*pFloat++ = elem.texCoord;
-                        _vertices[vertexIndex + 0].uv.x = _otherTexCoordRange[0];
-                        _vertices[vertexIndex + 0].uv.y = elem.texCoord;
+                        vertices[vertexIndex + 0].uv.x = _otherTexCoordRange[0];
+                        vertices[vertexIndex + 0].uv.y = elem.texCoord;
                     }
                     //pBase = static_cast<void*>(pFloat);
                 }
@@ -532,7 +536,7 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                 //*pFloat++ = pos1.y;
                 //*pFloat++ = pos1.z;
                 //pBase = static_cast<void*>(pFloat);
-                _vertices[vertexIndex + 1].position = pos1;
+                vertices[vertexIndex + 1].position = pos1;
 
                 if (_useVertexColour)
                 {
@@ -540,7 +544,7 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                     //Root::getSingleton().convertColourValue(elem.colour, pCol);
                     //pCol++;
                     //pBase = static_cast<void*>(pCol);
-                    _vertices[vertexIndex + 1].color = elem.color;
+                    vertices[vertexIndex + 1].color = elem.color;
                 }
 
                 if (_useTexCoords)
@@ -550,15 +554,15 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
                     {
                         //*pFloat++ = elem.texCoord;
                         //*pFloat++ = _otherTexCoordRange[1];
-                        _vertices[vertexIndex + 1].uv.x = elem.texCoord;
-                        _vertices[vertexIndex + 1].uv.y = _otherTexCoordRange[1];
+                        vertices[vertexIndex + 1].uv.x = elem.texCoord;
+                        vertices[vertexIndex + 1].uv.y = _otherTexCoordRange[1];
                     }
                     else
                     {
                         //*pFloat++ = _otherTexCoordRange[1];
                         //*pFloat++ = elem.texCoord;
-                        _vertices[vertexIndex + 1].uv.x = _otherTexCoordRange[1];
-                        _vertices[vertexIndex + 1].uv.y = elem.texCoord;
+                        vertices[vertexIndex + 1].uv.x = _otherTexCoordRange[1];
+                        vertices[vertexIndex + 1].uv.y = elem.texCoord;
                     }
                 }
 
@@ -572,7 +576,6 @@ void PUBillboardChain::updateVertexBuffer(const Mat4 &camMat)
 
     } // each segment
 
-    _vertexBuffer->updateData(&_vertices[0], sizeof(_vertices[0]) * _vertices.size());
     //pBuffer->unlock();
     //_vertexCameraUsed = cam;
     _vertexContentDirty = false;
@@ -719,7 +722,7 @@ void PUBillboardChain::render( Renderer* renderer, const Mat4 &transform, Partic
         _meshCommand.setIndexBuffer(_indexBuffer, MeshCommand::IndexFormat::U_SHORT);
         _meshCommand.setIndexDrawInfo(0, _indices.size());
 
-        if (!_vertices.empty() && !_indices.empty())
+        if (!_chainElementList.empty() && !_indices.empty())
         {
             _meshCommand.init(0.0);
             _stateBlock.setBlendFunc(particleSystem->getBlendFunc());

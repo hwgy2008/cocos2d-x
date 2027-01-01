@@ -42,6 +42,8 @@ struct CommonBuffer
 {
     BufferType type = BufferType::VERTEX;
     uint32_t size = 0; ///< 0 until it gets content.
+    bool isStream = false; ///< See BufferUsage::STREAM.
+    uint64_t lastFrame = UINT64_MAX; ///< In which the content can be drawn. Only streams have one.
 };
 
 struct CommonTexture
@@ -236,6 +238,8 @@ protected:
 
     const FramePacket& packet() const { return *_packet; }
     const PassPlanner& passes() const { return _passes; }
+    /** The number of the frame that is executed. One packet can have several frames, and a frame several packets. */
+    uint64_t frame() const { return _frame; }
 
     ResourceTable<BufferHandle, Buffer> _buffers;
     ResourceTable<TextureHandle, Texture> _textures;
@@ -276,6 +280,8 @@ private:
             endPass(PassEnd::TEXTURE_IS_NEEDED);
     }
     void define(TextureHandle handle, Texture& texture, const CommonTexture& definition, bool isNew);
+    /** Whether a buffer is a stream whose content was for an earlier frame. */
+    bool isOutdated(const Buffer& buffer) const { return buffer.lastFrame < _frame; }
     /** Whether a draw stays inside of its buffers. */
     bool isInRange(const DrawCommand& command, const Buffer& vertexBuffer, const Buffer* indexBuffer);
     /** Reports what is wrong with a draw and returns how many of its vertices can be drawn. */
@@ -289,6 +295,7 @@ private:
     void resolveAnyImages(const DrawCommand& command, Program& program);
 
     FramePacket* _packet = nullptr;
+    uint64_t _frame = 1;
     ErrorLog _log;
     PassPlanner _passes;
 
@@ -324,6 +331,7 @@ void CommonExecutor<Backend, Types>::execute(const CreateBufferCommand& command)
         return;
     auto& buffer = _buffers.create(command.buffer);
     buffer.type = command.type;
+    buffer.isStream = command.usage == BufferUsage::STREAM;
     backend().createBuffer(buffer, command);
 }
 
@@ -338,8 +346,11 @@ void CommonExecutor<Backend, Types>::execute(const UpdateBufferCommand& command)
         return report(Mistake::DESTROYED_BUFFER, command.buffer, [] { return std::string("update of a destroyed buffer"); });
     if (!command.replaceAll && !rules::isInside(command.offset, command.size, buffer->size))
         return report(Mistake::BUFFER_RANGE, command.buffer, [&] { return "buffer update of " + std::to_string(command.size) + " bytes at " + std::to_string(command.offset) + " exceeds its " + std::to_string(buffer->size) + " bytes"; });
-    if (backend().updateBuffer(*buffer, command) && command.replaceAll)
-        buffer->size = command.size;
+    if (!backend().updateBuffer(*buffer, command) || !command.replaceAll)
+        return;
+    buffer->size = command.size;
+    if (buffer->isStream)
+        buffer->lastFrame = _frame;
 }
 
 template <typename Backend, typename Types>
@@ -583,7 +594,7 @@ template <typename Backend, typename Types>
 bool CommonExecutor<Backend, Types>::isInRange(const DrawCommand& command, const Buffer& vertexBuffer, const Buffer* indexBuffer)
 {
     // Every draw comes through here, so there are no divisions and few operations with 64 bits.
-    if (!vertexBuffer.size)
+    if (!vertexBuffer.size || isOutdated(vertexBuffer) || (indexBuffer && isOutdated(*indexBuffer)))
         return false;
     if (!indexBuffer)
     {
@@ -619,6 +630,11 @@ uint32_t CommonExecutor<Backend, Types>::explainDraw(const DrawCommand& command,
     if (!vertexBuffer->size || (indexBuffer && !indexBuffer->size))
     {
         report(Mistake::EMPTY_BUFFER, vertexBuffer->size ? command.indexBuffer : command.vertexBuffer, [] { return std::string("draw with a buffer that has no content"); });
+        return 0;
+    }
+    if (isOutdated(*vertexBuffer) || (indexBuffer && isOutdated(*indexBuffer)))
+    {
+        report(Mistake::OUTDATED_BUFFER, isOutdated(*vertexBuffer) ? command.vertexBuffer : command.indexBuffer, [] { return std::string("draw with a BufferUsage::STREAM buffer that got no content in this frame"); });
         return 0;
     }
     if (indexBuffer)
@@ -829,7 +845,13 @@ void CommonExecutor<Backend, Types>::execute(const NativeCallCommand& command)
         for (const auto handle : command.call->textures)
             textures.push_back(_textures.find(handle));
         for (const auto handle : command.call->buffers)
+        {
             buffers.push_back(_buffers.find(handle));
+            if (!buffers.back() || !buffers.back()->isStream)
+                continue;
+            report(Mistake::NATIVE_CALL, handle, [] { return std::string("NativeRenderCommand does not get a BufferUsage::STREAM buffer: it has no object of its own"); });
+            buffers.back() = nullptr;
+        }
         backend().callNative(*command.call, textures, buffers);
         forgetImages();
     }
@@ -840,6 +862,7 @@ void CommonExecutor<Backend, Types>::execute(const PresentCommand&)
 {
     if (backend().isUsable())
         endPass(PassEnd::FRAME);
+    ++_frame;
     backend().present(); // Also without a device: this is where it is asked for again.
 }
 

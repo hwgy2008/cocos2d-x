@@ -122,6 +122,10 @@ bool MotionStreak3D::initWithFade(float fade, float minSeg, float stroke, const 
     _programState = new backend::ProgramState(program);
 
     _customCommand.getPipelineDescriptor().programState = _programState;
+    // Commands of their own could be sorted into another queue than the draw. The callbacks of the draw always run right before and after it.
+    _customCommand.setBeforeCallback(CC_CALLBACK_0(MotionStreak3D::onBeforeDraw, this));
+    _customCommand.setAfterCallback(CC_CALLBACK_0(MotionStreak3D::onAfterDraw, this));
+    _customCommand.setNativeCallbacks(false);
 
     initCustomCommand();
 
@@ -177,7 +181,7 @@ void MotionStreak3D::initCustomCommand()
     _locMVP = _programState->getUniformLocation("u_MVPMatrix");
     _locTexture = _programState->getUniformLocation("u_texture");
 
-    _customCommand.createVertexBuffer(sizeof(VertexData), _vertexData.size(), CustomCommand::BufferUsage::DYNAMIC);
+    _customCommand.createVertexBuffer(sizeof(VertexData), _vertexData.size(), CustomCommand::BufferUsage::STREAM);
 }
 
 void MotionStreak3D::setPosition(const Vec2& position)
@@ -328,40 +332,45 @@ void MotionStreak3D::update(float delta)
     unsigned int newIdx, newIdx2, i, i2;
     unsigned int mov = 0;
 
-    // Update current points
-    for(i = 0; i<_nuPoints; i++)
-    {
-        _pointState[i]-=delta;
+    // The colors are bytes, which may alias everything. The members would be read again after each of them is written.
+    const auto pointCount = _nuPoints;
+    const auto states = _pointState.data();
+    const auto points = _pointVertexes.data();
+    const auto vertices = _vertexData.data();
 
-        if(_pointState[i] <= 0)
+    // Update current points
+    for(i = 0; i<pointCount; i++)
+    {
+        states[i]-=delta;
+
+        if(states[i] <= 0)
             mov++;
         else
         {
             newIdx = i-mov;
+            newIdx2 = newIdx*2;
 
             if(mov>0)
             {
                 // Move data
-                _pointState[newIdx] = _pointState[i];
+                states[newIdx] = states[i];
 
                 // Move point
-                _pointVertexes[newIdx] = _pointVertexes[i];
+                points[newIdx] = points[i];
 
                 // Move vertices
                 i2 = i*2;
-                newIdx2 = newIdx*2;
-                _vertexData[newIdx2].pos = _vertexData[i2].pos;
-                _vertexData[newIdx2+1].pos = _vertexData[i2+1].pos;
+                vertices[newIdx2].pos = vertices[i2].pos;
+                vertices[newIdx2+1].pos = vertices[i2+1].pos;
 
                 // Move color
-                _vertexData[newIdx2].color = _vertexData[i2].color;
-                _vertexData[newIdx2 + 1].color = _vertexData[i2 + 1].color;
-            }else
-                newIdx2 = newIdx*2;
+                vertices[newIdx2].color = vertices[i2].color;
+                vertices[newIdx2 + 1].color = vertices[i2 + 1].color;
+            }
 
-            const uint8_t op = (uint8_t)(_pointState[newIdx] * 255.0f);
-            _vertexData[newIdx2].color.a = op;
-            _vertexData[newIdx2+1].color.a = op;
+            const uint8_t op = (uint8_t)(states[newIdx] * 255.0f);
+            vertices[newIdx2].color.a = op;
+            vertices[newIdx2+1].color.a = op;
         }
     }
     _nuPoints-=mov;
@@ -424,27 +433,21 @@ void MotionStreak3D::draw(Renderer *renderer, const Mat4 &transform, uint32_t fl
 {
     if(_nuPoints <= 1)
         return;
-    _beforeCommand.init(_globalZOrder);
-    _afterCommand.init(_globalZOrder);
+    const auto size = sizeof(VertexData) * _nuPoints * 2;
+    const auto vertices = _customCommand.getVertexBuffer()->replaceData(size, sizeof(VertexData));
+    if (!vertices)
+        return;
+    memcpy(vertices, _vertexData.data(), size);
     _customCommand.init(_globalZOrder, transform, flags);
-    
-    auto pmatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-    auto mvpMatrix = pmatrix * transform;
-    
-    _programState->setUniform(_locMVP, mvpMatrix.m, sizeof(mvpMatrix.m));
 
-    _beforeCommand.func = CC_CALLBACK_0(MotionStreak3D::onBeforeDraw, this);
-    _beforeCommand.setNativeCallbacks(false);
-    _afterCommand.func = CC_CALLBACK_0(MotionStreak3D::onAfterDraw, this);
-    _afterCommand.setNativeCallbacks(false);
-    
-    _customCommand.updateVertexBuffer(_vertexData.data(), sizeof(_vertexData[0]) * _nuPoints * 2);
+    const auto& pmatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    auto mvpMatrix = pmatrix * transform;
+
+    _programState->setUniform(_locMVP, mvpMatrix.m, sizeof(mvpMatrix.m));
 
     _customCommand.setVertexDrawInfo(0, _nuPoints * 2);
 
-    renderer->addCommand(&_beforeCommand);
     renderer->addCommand(&_customCommand);
-    renderer->addCommand(&_afterCommand);
     CC_INCREMENT_GL_DRAWN_BATCHES_AND_VERTICES(1, _nuPoints*2);
 }
 

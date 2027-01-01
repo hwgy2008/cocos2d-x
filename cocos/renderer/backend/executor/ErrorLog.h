@@ -36,6 +36,7 @@ enum class Mistake : uint32_t
     DESTROYED_BUFFER,
     BUFFER_RANGE,
     EMPTY_BUFFER,
+    OUTDATED_BUFFER,
     INDEX_RANGE,
     INDEX_ALIGNMENT,
     VERTEX_RANGE,

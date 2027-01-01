@@ -43,6 +43,7 @@ set(COCOS_RENDERER_HEADER
     renderer/backend/stream/Commands.h
     renderer/backend/stream/FramePacket.h
     renderer/backend/thread/FrameScheduler.h
+    renderer/backend/thread/PerformanceHint.h
     renderer/backend/executor/CommandRules.h
     renderer/backend/executor/CommonExecutor.h
     renderer/backend/executor/ErrorLog.h
@@ -85,6 +86,7 @@ set(COCOS_RENDERER_SRC
     renderer/backend/RenderPassDescriptor.cpp
     renderer/backend/stream/FramePacket.cpp
     renderer/backend/thread/FrameScheduler.cpp
+    renderer/backend/thread/PerformanceHint.cpp
     renderer/backend/executor/CommandRules.cpp
     renderer/backend/executor/PassPlanner.cpp
     renderer/backend/executor/RenderExecutor.cpp

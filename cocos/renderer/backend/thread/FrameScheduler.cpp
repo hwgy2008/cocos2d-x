@@ -124,6 +124,7 @@ void NativeThread::join()
 FrameScheduler::FrameScheduler()
 : _executor(createRenderExecutor(_reports))
 {
+    adoptMainThread();
     _recording = obtainPacket();
     // Out of memory: what the executor still works on is the only memory that can become free.
     _pool.setReclaimer([this] {
@@ -137,6 +138,12 @@ FrameScheduler::~FrameScheduler()
 {
     stopThread();
     executeInline([this] { _executor.reset(); }); // Destroys what is left with the graphics context.
+}
+
+void FrameScheduler::adoptMainThread()
+{
+    _mainThread = std::this_thread::get_id();
+    _performanceHint.enter(PerformanceHint::MAIN_THREAD);
 }
 
 std::unique_ptr<FramePacket> FrameScheduler::obtainPacket()
@@ -229,6 +236,7 @@ void FrameScheduler::stopThread()
     }
     _workAvailable.notify_one();
     _thread.join();
+    _performanceHint.leave(PerformanceHint::RENDER_THREAD);
     if (!_surface->sharesMainThread())
         _surface->attachToThread();
 }
@@ -244,6 +252,8 @@ bool FrameScheduler::setMaxFramesAhead(int frames)
 void FrameScheduler::threadMain()
 {
     const bool attached = _surface->attachToThread();
+    if (attached)
+        _performanceHint.enter(PerformanceHint::RENDER_THREAD); // The main thread waits for the result of the start.
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _startResult = attached ? StartResult::READY : StartResult::FAILED;

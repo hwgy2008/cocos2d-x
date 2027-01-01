@@ -99,6 +99,8 @@ ChunkPool::Chunk ChunkPool::takeIdle(std::size_t bytes)
 ChunkPool::Chunk ChunkPool::allocate(std::size_t bytes)
 {
     const auto capacity = (bytes + CHUNK_SIZE - 1) / CHUNK_SIZE * CHUNK_SIZE;
+    if (capacity < bytes)
+        return {}; // So much that the number has overflowed.
     auto data = static_cast<std::byte*>(::operator new(capacity, std::align_val_t{ALIGNMENT}, std::nothrow));
     if (!data)
         return {};
@@ -175,6 +177,8 @@ std::size_t LinearArena::usedBytes() const
 FramePacket::FramePacket(ChunkPool& pool, std::atomic<std::size_t>& uploadBytes)
 : _commands(pool, ChunkPool::Purpose::COMMANDS)
 , _data(pool, ChunkPool::Purpose::DATA)
+, _vertexStreams(pool, ChunkPool::Purpose::DATA)
+, _indexStreams(pool, ChunkPool::Purpose::DATA)
 , _uploadBytes(uploadBytes)
 {
 }
@@ -224,6 +228,8 @@ void FramePacket::recycle(std::vector<std::shared_ptr<ReadbackResult>>& finished
     _kept.clear();
     _commands.reset();
     _data.reset();
+    _vertexStreams.reset();
+    _indexStreams.reset();
     _payloadBytes = 0;
     _commandCount = 0;
     _drawsNothing = false;

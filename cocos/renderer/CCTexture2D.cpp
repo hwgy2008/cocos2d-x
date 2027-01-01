@@ -588,15 +588,15 @@ bool Texture2D::initWithString(const char *text, const FontDefinition& textDefin
         return false;
     }
 
-    Size  imageSize = Size((float)imageWidth, (float)imageHeight);
     pixelFormat = backend::PixelFormatUtils::convertDataToFormat(outData.getBytes(), imageWidth*imageHeight*4, PixelFormat::RGBA8888, pixelFormat, &outTempData, &outTempDataLen);
 
-    ret = initWithData(outTempData, outTempDataLen, pixelFormat, imageWidth, imageHeight, imageSize);
+    // Nobody needs the pixels afterwards, so the texture takes them over instead of copying them.
+    std::shared_ptr<void> pixels(outTempData == outData.getBytes() ? outData.takeBuffer(nullptr) : outTempData, free);
+    MipmapInfo mipmap;
+    mipmap.address = outTempData;
+    mipmap.len = static_cast<int>(outTempDataLen);
+    ret = initWithMipmaps(&mipmap, 1, pixelFormat, pixelFormat, imageWidth, imageHeight, false, pixels);
 
-    if (outTempData != nullptr && outTempData != outData.getBytes())
-    {
-        free(outTempData);
-    }
     _hasPremultipliedAlpha = hasPremultipliedAlpha;
 
     return ret;
@@ -957,7 +957,7 @@ void Texture2D::initProgram()
     //create vertex buffer
     _customCommand.setDrawType(CustomCommand::DrawType::ARRAY);
     _customCommand.setPrimitiveType(CustomCommand::PrimitiveType::TRIANGLE_STRIP);
-    _customCommand.createVertexBuffer(4 * sizeof(float), 4, CustomCommand::BufferUsage::DYNAMIC);
+    _customCommand.createVertexBuffer(4 * sizeof(float), 4, CustomCommand::BufferUsage::STREAM);
     
     //setup blend state
     BlendFunc blendFunc;

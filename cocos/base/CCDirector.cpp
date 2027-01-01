@@ -323,14 +323,11 @@ void Director::drawScene()
     _totalFrames++;
 
     // swap buffers
-    if (_openGLView)
+    if (_openGLView && !_openGLView->getSurfaceHost()) // Otherwise the renderer does it at the end of the frame.
     {
-        if (_openGLView->getSurfaceHost())
-            _renderer->present();
-        else
-            _openGLView->swapBuffers();
+        _openGLView->swapBuffers();
     }
-    
+
     _renderer->endFrame();
 
     if (_displayStats)

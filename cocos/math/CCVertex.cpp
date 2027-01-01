@@ -58,12 +58,14 @@ void ccVertexLineToPolygon(Vec2 *points, float stroke, Vec2 *vertices, unsigned 
             Vec2 p2p1 = (p2 - p1).getNormalized();
             Vec2 p0p1 = (p0 - p1).getNormalized();
 
-            // Calculate angle between vectors
-            float angle = acosf(p2p1.dot(p0p1));
+            // The smaller the angle between the vectors, the greater its cosine, so the slow acosf() is not needed. Rounding can make
+            // the cosine greater than 1. No angle has such a cosine, so neither of the first two cases applies.
+            const float COSINE_70 = 0.342020184f, COSINE_170 = -0.98480773f;
+            const float cosine = p2p1.dot(p0p1);
 
-            if(angle < CC_DEGREES_TO_RADIANS(70))
+            if(cosine > COSINE_70 && cosine <= 1.0f)
                 perpVector = p2p1.getMidpoint(p0p1).getNormalized().getPerp();
-            else if(angle < CC_DEGREES_TO_RADIANS(170))
+            else if(cosine > COSINE_170 && cosine <= 1.0f)
                 perpVector = p2p1.getMidpoint(p0p1).getNormalized();
             else
                 perpVector = (p2 - p0).getNormalized().getPerp();

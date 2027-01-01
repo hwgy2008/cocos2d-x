@@ -419,7 +419,7 @@ bool BoneNode::init()
     BoneNode::setProgramState(programState);
     CC_SAFE_RELEASE(programState);
 
-    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, cocos2d::CustomCommand::BufferUsage::DYNAMIC);
+    _customCommand.createVertexBuffer(sizeof(_vertexData[0]), 4, cocos2d::CustomCommand::BufferUsage::STREAM);
     _customCommand.createIndexBuffer(cocos2d::CustomCommand::IndexFormat::U_SHORT, 6, cocos2d::CustomCommand::BufferUsage::STATIC);
     unsigned short indices[6] = {0, 1, 2,
                                  0, 2, 3};

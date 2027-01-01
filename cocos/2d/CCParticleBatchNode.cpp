@@ -455,7 +455,7 @@ void ParticleBatchNode::draw(Renderer* renderer, const Mat4 & transform, uint32_
     const auto capacity = (std::size_t)_textureAtlas->getCapacity();
     if (_customCommand.getVertexCapacity() != capacity)
     {
-        _customCommand.createVertexBuffer(sizeof(quads[0]), capacity, CustomCommand::BufferUsage::DYNAMIC);
+        _customCommand.createVertexBuffer(sizeof(quads[0]), capacity, CustomCommand::BufferUsage::STREAM);
         _customCommand.createIndexBuffer(CustomCommand::IndexFormat::U_SHORT, capacity * 6, CustomCommand::BufferUsage::STATIC);
         _customCommand.updateIndexBuffer(_textureAtlas->getIndices(), sizeof(_textureAtlas->getIndices()[0]) * capacity * 6);
     }

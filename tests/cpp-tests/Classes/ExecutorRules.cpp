@@ -140,6 +140,26 @@ public:
         update.payload = -1;
         update.replaceAll = replaceAll;
     }
+    /** A buffer whose content is only for one frame. */
+    BufferHandle createStream(BufferType type)
+    {
+        auto& create = push<CreateBufferCommand>();
+        create.buffer = nextBuffer();
+        create.type = type;
+        create.usage = BufferUsage::STREAM;
+        return create.buffer;
+    }
+    void updateStream(BufferHandle buffer, BufferType type, const void* data, std::size_t size, std::size_t alignment = 16)
+    {
+        auto& update = push<UpdateBufferCommand>();
+        update.buffer = buffer;
+        update.data = std::memcpy(_packet.allocateStream(type, size, alignment), data, size);
+        update.size = static_cast<uint32_t>(size);
+        update.payload = -1;
+        update.replaceAll = 1;
+        update.streamChunk = static_cast<uint32_t>(_packet.streamChunks(type).size() - 1);
+    }
+    void endFrame() { push<PresentCommand>(); }
 
     TextureHandle defineTexture(uint32_t width, uint32_t height, PixelFormat format = PixelFormat::RGBA8888, TextureUsage usage = TextureUsage::READ, TextureType type = TextureType::TEXTURE_2D, TextureHandle existing = {})
     {
@@ -356,6 +376,8 @@ std::string drawInto(Probe& probe, const std::function<void()>& draw)
 }
 
 const uint16_t WHOLE_TRIANGLE[] = {0, 1, 2, 0}, NO_TRIANGLE[] = {0, 0, 0, 0};
+/** The vertices of drawRed(), and as many bytes that draw nothing. */
+const float WHOLE_VERTICES[] = {-1, -1, 0, 1, 0, 0, 3, -1, 0, 1, 2, 0, -1, 3, 0, 1, 0, 2}, NO_VERTICES[18] = {};
 
 void drawIndexed(Probe& probe, TextureHandle texture, BufferHandle indices)
 {
@@ -475,6 +497,100 @@ const std::vector<Rule>& rules()
                          draw.vertexBuffer = buffer;
                          draw.layout = layout;
                      } });
+             }
+             return result; }},
+
+        // ---- streams
+        {"StreamsAreUploadedTogether", "255,0,0,255 0,255,0,255 255,0,0,255", [](Probe& p) {
+             // They begin at a whole number of vertices, and then behind a part of one.
+             std::string result;
+             const auto stream = p.createStream(BufferType::VERTEX), other = p.createStream(BufferType::VERTEX);
+             for (const auto& [texture, alignment] : {std::pair(p.red, p.layout.stride), std::pair(p.green, 16u), std::pair(p.red, p.layout.stride)})
+             {
+                 result += (result.empty() ? "" : " ") + drawInto(p, [&] {
+                     p.updateStream(other, BufferType::VERTEX, NO_VERTICES, 56);
+                     p.updateStream(stream, BufferType::VERTEX, WHOLE_VERTICES, sizeof(WHOLE_VERTICES), alignment);
+                     p.draw(p.plain, {{"u_texture", texture}}).vertexBuffer = stream;
+                     p.updateStream(other, BufferType::VERTEX, NO_VERTICES, sizeof(NO_VERTICES), p.layout.stride);
+                     p.draw(p.plain, {{"u_texture", p.white}}).vertexBuffer = other; });
+             }
+             return result; }},
+        {"StreamHasTwoContentsInAFrame", "255,0,0,255 0,255,0,255", [](Probe& p) {
+             // Every draw sees what was set last before it.
+             std::string result;
+             const auto stream = p.createStream(BufferType::VERTEX);
+             for (const bool isFirst : {true, false})
+             {
+                 result += (result.empty() ? "" : " ") + drawInto(p, [&] {
+                     p.updateStream(stream, BufferType::VERTEX, isFirst ? WHOLE_VERTICES : NO_VERTICES, sizeof(WHOLE_VERTICES));
+                     p.drawRed().vertexBuffer = stream;
+                     p.updateStream(stream, BufferType::VERTEX, isFirst ? NO_VERTICES : WHOLE_VERTICES, sizeof(WHOLE_VERTICES));
+                     p.draw(p.plain, {{"u_texture", p.green}}).vertexBuffer = stream; });
+             }
+             return result; }},
+        {"StreamsWithIndices", "255,0,0,255 0,255,0,255", [](Probe& p) {
+             std::string result;
+             const auto vertices = p.createStream(BufferType::VERTEX), indices = p.createStream(BufferType::INDEX), others = p.createStream(BufferType::INDEX);
+             for (const auto texture : {p.red, p.green})
+             {
+                 result += (result.empty() ? "" : " ") + drawInto(p, [&] {
+                     // Indices in a stream for vertices that are not in one, and both in streams.
+                     p.updateStream(others, BufferType::INDEX, NO_TRIANGLE, sizeof(NO_TRIANGLE));
+                     p.updateStream(indices, BufferType::INDEX, WHOLE_TRIANGLE, sizeof(WHOLE_TRIANGLE));
+                     drawIndexed(p, texture == p.red ? texture : p.white, texture == p.red ? indices : others);
+                     p.updateStream(vertices, BufferType::VERTEX, NO_VERTICES, 40);
+                     p.updateStream(vertices, BufferType::VERTEX, WHOLE_VERTICES, sizeof(WHOLE_VERTICES));
+                     auto& draw = p.draw(p.plain, {{"u_texture", texture == p.red ? p.white : texture}});
+                     draw.vertexBuffer = vertices;
+                     draw.indexed = 1;
+                     draw.indexBuffer = texture == p.red ? others : indices; });
+             }
+             return result; }},
+        {"StreamIsLargerThanAChunk", "255,0,0,255", [](Probe& p) { return drawInto(p, [&] {
+             const auto stream = p.createStream(BufferType::VERTEX), other = p.createStream(BufferType::VERTEX);
+             std::vector<float> vertices(ChunkPool::CHUNK_SIZE / sizeof(float) / 6 * 6 + 6 * 100);
+             std::copy(std::begin(WHOLE_VERTICES), std::end(WHOLE_VERTICES), vertices.end() - 18);
+             p.updateStream(other, BufferType::VERTEX, NO_VERTICES, sizeof(NO_VERTICES), p.layout.stride);
+             p.updateStream(stream, BufferType::VERTEX, vertices.data(), vertices.size() * sizeof(float), p.layout.stride);
+             auto& draw = p.drawRed();
+             draw.vertexBuffer = stream;
+             draw.start = static_cast<uint32_t>(vertices.size() / 6 - 3); }); }},
+        {"StreamStaysInOtherPacketsOfTheFrame", "255,0,0,255 255,0,0,255", [](Probe& p) {
+             // The second time, the packet with the content also has the end of the frame before.
+             std::string result;
+             const auto stream = p.createStream(BufferType::VERTEX), other = p.createStream(BufferType::VERTEX);
+             for (int i = 0; i < 2; ++i)
+             {
+                 p.updateStream(stream, BufferType::VERTEX, WHOLE_VERTICES, sizeof(WHOLE_VERTICES));
+                 p.run();
+                 p.updateStream(other, BufferType::VERTEX, NO_VERTICES, sizeof(NO_VERTICES));
+                 p.run();
+                 result += (i ? " " : "") + drawInto(p, [&] {
+                     p.updateStream(other, BufferType::VERTEX, NO_VERTICES, sizeof(NO_VERTICES));
+                     p.drawRed().vertexBuffer = stream; });
+                 p.endFrame();
+             }
+             return result; }},
+        {"StreamOfAnEarlierFrame", "255,0,0,255 0,0,255,255 0,255,0,255 | draw with a BufferUsage::STREAM buffer that got no content in this frame", [](Probe& p) {
+             std::string result;
+             const auto stream = p.createStream(BufferType::VERTEX);
+             for (int frame = 0; frame < 3; ++frame)
+             {
+                 result += (frame ? " " : "") + drawInto(p, [&] {
+                     if (frame != 1)
+                         p.updateStream(stream, BufferType::VERTEX, WHOLE_VERTICES, sizeof(WHOLE_VERTICES));
+                     p.draw(p.plain, {{"u_texture", frame ? p.green : p.red}}).vertexBuffer = stream; });
+                 p.endFrame();
+             }
+             return result; }},
+        {"StreamIndicesOfAnEarlierFrame", "255,0,0,255 0,0,255,255 | draw with a BufferUsage::STREAM buffer that got no content in this frame", [](Probe& p) {
+             std::string result;
+             const auto indices = p.createStream(BufferType::INDEX);
+             p.updateStream(indices, BufferType::INDEX, WHOLE_TRIANGLE, sizeof(WHOLE_TRIANGLE));
+             for (int frame = 0; frame < 2; ++frame)
+             {
+                 result += (frame ? " " : "") + drawInto(p, [&] { drawIndexed(p, p.red, indices); });
+                 p.endFrame();
              }
              return result; }},
 

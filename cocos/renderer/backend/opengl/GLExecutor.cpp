@@ -32,6 +32,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,8 @@ CC_BACKEND_BEGIN
 namespace {
 
 constexpr GLenum TEXTURE_MAX_LEVEL = 0x813D; ///< The headers of OpenGL ES 2 do not contain it.
+constexpr uint32_t MIN_STREAM_CAPACITY = 4 * 1024;
+constexpr uint64_t UNUSED_FRAME_LIMIT = 120; ///< Until a block for streams is freed.
 
 const char* glString(GLenum name)
 {
@@ -156,8 +159,12 @@ GLExecutor::~GLExecutor()
     _buffers.forEach([](GLBuffer& buffer) {
         for (const auto& vertexArray : buffer.vertexArrays)
             glDeleteVertexArrays(1, &vertexArray.id);
-        glDeleteBuffers(1, &buffer.id);
+        if (!buffer.isStream)
+            glDeleteBuffers(1, &buffer.id);
     });
+    for (const auto& streams : _streams)
+        for (const auto& block : streams.blocks)
+            glDeleteBuffers(1, &block.id);
     _textures.forEach([](GLTexture& texture) { glDeleteTextures(1, &texture.id); });
     _programs.forEach([](GLProgram& program) { glDeleteProgram(program.id); });
     for (auto& stage : _shaders)
@@ -226,7 +233,9 @@ void GLExecutor::execute(FramePacket& packet)
 {
     // State blocks live in packets; a recycled packet can place a different one at the same address.
     _current.state = nullptr;
+    uploadStreams(packet);
     replay(packet);
+    finishStreams();
     // Without a render thread other code can use OpenGL next. It expects the framebuffer of the pass, and not to change one of our
     // vertex arrays.
     settlePass();
@@ -256,6 +265,8 @@ void GLExecutor::onContextLost()
     _shaders[0].clear();
     _shaders[1].clear();
     _framebuffers.clear();
+    for (auto& streams : _streams)
+        streams = {};
     invalidateState();
     _windowDrawBufferEnabled = -1;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &_windowFramebuffer);
@@ -294,6 +305,8 @@ void GLExecutor::bindBuffer(GLenum target, GLuint id)
 
 void GLExecutor::createBuffer(GLBuffer& buffer, const CreateBufferCommand& command)
 {
+    if (buffer.isStream)
+        return;
     glGenBuffers(1, &buffer.id);
     buffer.serial = ++_createdBuffers;
     buffer.target = command.type == BufferType::VERTEX ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER;
@@ -302,6 +315,18 @@ void GLExecutor::createBuffer(GLBuffer& buffer, const CreateBufferCommand& comma
 
 bool GLExecutor::updateBuffer(GLBuffer& buffer, const UpdateBufferCommand& command)
 {
+    if (buffer.isStream)
+    {
+        const auto& streams = this->streams(buffer.type);
+        if (command.streamChunk >= streams.used.size())
+            return false; // The context was lost while the packet was executed.
+        const auto& block = streams.blocks[streams.used[command.streamChunk]];
+        buffer.id = block.id;
+        buffer.serial = block.serial;
+        buffer.start = static_cast<uint32_t>(static_cast<const std::byte*>(command.data) - packet().streamChunks(buffer.type)[command.streamChunk].data);
+        return true;
+    }
+
     bindBuffer(buffer.target, buffer.id);
     if (command.replaceAll)
         glBufferData(buffer.target, command.size, command.data, buffer.usage);
@@ -310,18 +335,73 @@ bool GLExecutor::updateBuffer(GLBuffer& buffer, const UpdateBufferCommand& comma
     return true;
 }
 
-void GLExecutor::releaseBuffer(BufferHandle handle, GLBuffer& buffer)
+void GLExecutor::releaseBuffer(BufferHandle, GLBuffer& buffer)
 {
-    // Deleting unbinds it from the context.
-    if (_current.arrayBufferValid && _current.arrayBuffer == buffer.id)
-        _current.arrayBuffer = 0;
-    if (_current.elementBufferValid && _current.elementBuffer == buffer.id)
-        _current.elementBuffer = 0;
-    if (_current.layoutBuffer == handle)
-        _current.layoutId = 0;
     for (const auto& vertexArray : buffer.vertexArrays)
         deleteVertexArray(vertexArray);
-    glDeleteBuffers(1, &buffer.id);
+    if (!buffer.isStream)
+        deleteBuffer(buffer.id);
+}
+
+void GLExecutor::deleteBuffer(GLuint id)
+{
+    // Deleting unbinds it from the context.
+    if (_current.arrayBufferValid && _current.arrayBuffer == id)
+        _current.arrayBuffer = 0;
+    if (_current.elementBufferValid && _current.elementBuffer == id)
+        _current.elementBuffer = 0;
+    if (_current.layoutBuffer == id)
+        _current.layoutId = 0;
+    glDeleteBuffers(1, &id);
+}
+
+void GLExecutor::uploadStreams(const FramePacket& packet)
+{
+    for (const auto type : {BufferType::VERTEX, BufferType::INDEX})
+    {
+        const GLenum target = type == BufferType::VERTEX ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER;
+        auto& blocks = streams(type).blocks;
+        for (const auto& chunk : packet.streamChunks(type))
+        {
+            // Giving a buffer another size makes the driver allocate, which can take longer than the copy. So there are few sizes.
+            const auto size = static_cast<uint32_t>(chunk.used);
+            const auto capacity = std::max(std::bit_ceil(size), MIN_STREAM_CAPACITY);
+            auto block = blocks.end();
+            for (auto it = blocks.begin(); it != blocks.end(); ++it)
+                if (it->lastFrame < frame() && (block == blocks.end() || it->capacity == capacity))
+                    block = it;
+            if (block == blocks.end())
+            {
+                block = blocks.insert(block, GLStreamBlock());
+                glGenBuffers(1, &block->id);
+                block->serial = ++_createdBuffers;
+            }
+            block->capacity = capacity;
+            block->lastFrame = UINT64_MAX; // Until finishStreams() knows it.
+            streams(type).used.push_back(block - blocks.begin());
+
+            bindBuffer(target, block->id);
+            glBufferData(target, capacity, nullptr, GL_STREAM_DRAW); // The GPU may still read what was in it. This does not wait for it.
+            glBufferSubData(target, 0, size, chunk.data);
+        }
+    }
+}
+
+void GLExecutor::finishStreams()
+{
+    for (auto& streams : _streams)
+    {
+        // The next packet can go on with the frame that this one has begun, and draw what is in the blocks.
+        for (const auto index : streams.used)
+            streams.blocks[index].lastFrame = frame();
+        streams.used.clear();
+        std::erase_if(streams.blocks, [this](const GLStreamBlock& block) {
+            if (block.lastFrame + UNUSED_FRAME_LIMIT >= frame())
+                return false;
+            deleteBuffer(block.id);
+            return true;
+        });
+    }
 }
 
 void GLExecutor::deleteVertexArray(const GLVertexArray& vertexArray)
@@ -997,7 +1077,7 @@ void GLExecutor::applyState(const ResolvedDraw& draw)
     _current.stateTarget = passes().targetId();
 }
 
-uint32_t GLExecutor::specifyAttributes(const VertexLayoutData& layout)
+uint32_t GLExecutor::specifyAttributes(const VertexLayoutData& layout, uint32_t start)
 {
     uint32_t used = 0;
     for (uint32_t i = 0; i < layout.attributeCount; ++i)
@@ -1005,7 +1085,7 @@ uint32_t GLExecutor::specifyAttributes(const VertexLayoutData& layout)
         const auto& attribute = layout.attributes[i];
         used |= 1u << attribute.index;
         glVertexAttribPointer(attribute.index, UtilsGL::getGLAttributeSize(attribute.format), UtilsGL::toGLAttributeType(attribute.format),
-            attribute.normalized ? GL_TRUE : GL_FALSE, layout.stride, reinterpret_cast<const void*>(static_cast<uintptr_t>(attribute.offset)));
+            attribute.normalized ? GL_TRUE : GL_FALSE, layout.stride, reinterpret_cast<const void*>(static_cast<uintptr_t>(start) + attribute.offset));
     }
     return used;
 }
@@ -1015,8 +1095,8 @@ bool GLExecutor::useVertexArray(const ResolvedDraw& draw)
     const auto& command = draw.command;
     const auto& layout = *command.layout;
     auto& buffer = draw.vertexBuffer;
-    // As long as draws use the same buffer, the default one does not need any call.
-    if (!_hasVertexArrays || (_current.layoutId == layout.id && _current.layoutBuffer == command.vertexBuffer))
+    // As long as draws use the same buffer, the default one does not need any call. Streams have most of their draws like that.
+    if (!_hasVertexArrays || buffer.isStream || hasLayout(layout, buffer.id, 0))
         return false;
     const auto known = std::find_if(buffer.vertexArrays.begin(), buffer.vertexArrays.end(), [&](const GLVertexArray& vertexArray) { return vertexArray.layoutId == layout.id; });
     if (known == buffer.vertexArrays.end())
@@ -1035,7 +1115,7 @@ bool GLExecutor::useVertexArray(const ResolvedDraw& draw)
         glGenVertexArrays(1, &known->id);
         bindVertexArray(known->id);
         bindBuffer(GL_ARRAY_BUFFER, buffer.id);
-        const uint32_t used = specifyAttributes(layout);
+        const uint32_t used = specifyAttributes(layout, 0);
         for (uint32_t index = 0; index < MAX_VERTEX_ATTRIBUTES; ++index)
             if (used & (1u << index))
                 glEnableVertexAttribArray(index);
@@ -1050,15 +1130,20 @@ bool GLExecutor::useVertexArray(const ResolvedDraw& draw)
     return true;
 }
 
-void GLExecutor::applyLayout(const VertexLayoutData* layout, BufferHandle handle, const GLBuffer& buffer)
+bool GLExecutor::hasLayout(const VertexLayoutData& layout, GLuint buffer, uint32_t start) const
 {
-    if (layout && _current.layoutId == layout->id && _current.layoutBuffer == handle)
+    return _current.layoutId == layout.id && _current.layoutBuffer == buffer && _current.layoutStart == start;
+}
+
+void GLExecutor::applyLayout(const VertexLayoutData* layout, GLuint buffer, uint32_t start)
+{
+    if (layout && hasLayout(*layout, buffer, start))
         return;
     uint32_t enabled = 0;
     if (layout)
     {
-        bindBuffer(GL_ARRAY_BUFFER, buffer.id);
-        enabled = specifyAttributes(*layout);
+        bindBuffer(GL_ARRAY_BUFFER, buffer);
+        enabled = specifyAttributes(*layout, start);
     }
     const uint32_t changed = _current.attributesValid ? enabled ^ _current.enabledAttributes : ~0u;
     for (uint32_t index = 0; index < MAX_VERTEX_ATTRIBUTES; ++index)
@@ -1070,19 +1155,27 @@ void GLExecutor::applyLayout(const VertexLayoutData* layout, BufferHandle handle
     _current.enabledAttributes = enabled;
     _current.attributesValid = true;
     _current.layoutId = layout ? layout->id : 0;
-    _current.layoutBuffer = handle;
+    _current.layoutBuffer = buffer;
+    _current.layoutStart = start;
 }
 
 void GLExecutor::draw(const ResolvedDraw& draw)
 {
     const auto& command = draw.command;
+    uint32_t start = draw.vertexBuffer.start, firstVertex = command.start;
+    if (start && command.layout && command.layout->stride && !draw.indexBuffer)
+    {
+        // Streams that share a block can all have the same attributes, if the draws begin at different vertices instead.
+        firstVertex += start / command.layout->stride;
+        start %= command.layout->stride;
+    }
     applyState(draw);
     useProgram(draw.program.id);
     const bool hasVertexArray = command.layout && useVertexArray(draw);
     if (!hasVertexArray)
     {
         bindVertexArray(0);
-        applyLayout(command.layout, command.vertexBuffer, draw.vertexBuffer);
+        applyLayout(command.layout, draw.vertexBuffer.id, start);
     }
     applyTextures(draw);
     applyUniforms(draw.program, command);
@@ -1098,11 +1191,11 @@ void GLExecutor::draw(const ResolvedDraw& draw)
     {
         if (!hasVertexArray)
             bindBuffer(GL_ELEMENT_ARRAY_BUFFER, draw.indexBuffer->id);
-        glDrawElements(primitive, draw.count, UtilsGL::toGLIndexType(command.indexFormat), reinterpret_cast<const void*>(static_cast<uintptr_t>(command.start)));
+        glDrawElements(primitive, draw.count, UtilsGL::toGLIndexType(command.indexFormat), reinterpret_cast<const void*>(static_cast<uintptr_t>(draw.indexBuffer->start) + command.start));
     }
     else
     {
-        glDrawArrays(primitive, command.start, draw.count);
+        glDrawArrays(primitive, firstVertex, draw.count);
     }
 }
 

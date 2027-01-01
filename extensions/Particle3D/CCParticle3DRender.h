@@ -83,8 +83,16 @@ public:
 CC_CONSTRUCTOR_ACCESS:
     Particle3DRender();
     virtual ~Particle3DRender();
-    
+
 protected:
+    /**
+     * Creates a buffer for indices that stay the same, so they are uploaded only once. It does not keep a copy: create it
+     * again if isContentLost().
+     */
+    static backend::Buffer* newIndexBuffer(std::vector<uint16_t>& indices);
+    /** The same for quads with 4 vertices each: left bottom, right bottom, left top and right top. */
+    static backend::Buffer* newQuadIndexBuffer(unsigned int quadCount);
+
     ParticleSystem3D *_particleSystem;
     RenderState::StateBlock _stateBlock;
     bool  _isVisible;
@@ -129,8 +137,6 @@ protected:
         Vec4 color;
     };
 
-    std::vector<posuvcolor> _posuvcolors;   //vertex data
-    std::vector<uint16_t> _indexData; //index data
     std::string _texFile;
 
     backend::UniformLocation    _locColor;

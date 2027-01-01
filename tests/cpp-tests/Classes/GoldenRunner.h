@@ -52,6 +52,11 @@ class GLView;
  *   CC_GOLDEN_LOSE_CONTEXT 1 destroys the graphics context halfway through every case; the pictures must not change
  *   CC_GOLDEN_VSYNC   1 waits for the display like a game does, to see how evenly frames arrive
  *   CC_GOLDEN_FULLSCREEN 1 also runs the cases that cover the whole screen
+ *   CC_GOLDEN_SPINE   n also runs a workload for each mode of spine. The skeletons are n times as large as with 1, where the
+ *                     GPU has little to do
+ *   CC_GOLDEN_COUNT   n also runs the workloads that need a number of nodes, such as Battle and Streaks
+ *   CC_GOLDEN_CORES   Android only: a hexadecimal mask of the cores that bench runs on
+ *   CC_GOLDEN_HINT    1 turns on Renderer::setPerformanceHintEnabled
  */
 class GoldenRunner
 {

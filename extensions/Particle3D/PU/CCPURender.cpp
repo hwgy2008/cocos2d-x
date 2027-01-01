@@ -81,7 +81,7 @@ void PUParticle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, P
     
     if (_vertexBuffer == nullptr){
         size_t stride = sizeof(VertexInfo);
-        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 4 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
+        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 4 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
         if (_vertexBuffer == nullptr)
         {
             CCLOG("PUParticle3DQuadRender::render create vertex buffer failed");
@@ -89,8 +89,9 @@ void PUParticle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, P
         }
     }
 
-    if (_indexBuffer == nullptr){
-        _indexBuffer = backend::Device::getInstance()->newBuffer(6 * particleSystem->getParticleQuota()* sizeof(uint16_t), backend::BufferType::INDEX, backend::BufferUsage::DYNAMIC);
+    if (_indexBuffer == nullptr || _indexBuffer->isContentLost()){
+        CC_SAFE_RELEASE(_indexBuffer);
+        _indexBuffer = newQuadIndexBuffer(particleSystem->getParticleQuota());
         if (_indexBuffer == nullptr)
         {
             CCLOG("PUParticle3DQuadRender::render create index buffer failed");
@@ -98,11 +99,9 @@ void PUParticle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, P
         }
     }
     const ParticlePool::PoolList &activeParticleList = particlePool.getActiveDataList();
-    if (_vertices.size() < activeParticleList.size() * 4)
-    {
-        _vertices.resize(activeParticleList.size() * 4);
-        _indices.resize(activeParticleList.size() * 6);
-    }
+    auto vertices = replaceVertices(activeParticleList.size() * 4);
+    if (vertices == nullptr)
+        return;
 
     auto camera = Camera::getVisitingCamera();
     auto cameraMat = camera->getNodeToWorldTransform();
@@ -178,29 +177,26 @@ void PUParticle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, P
             Vec2 val;
             val.set((particle->lb_uv.x - texOffset.x), (particle->lb_uv.y - texOffset.y));
             val.set(val.x * costheta - val.y * sintheta, val.x * sintheta + val.y * costheta);
-            fillVertex(vertexindex, (position + (-halfwidth - halfheight + offset)), particle->color, val + texOffset);
+            fillVertex(vertices[vertexindex], (position + (-halfwidth - halfheight + offset)), particle->color, val + texOffset);
 
             val.set(particle->rt_uv.x - texOffset.x, particle->lb_uv.y - texOffset.y);
             val.set(val.x * costheta - val.y * sintheta, val.x * sintheta + val.y * costheta);
-            fillVertex(vertexindex + 1, (position + (halfwidth - halfheight + offset)), particle->color, val + texOffset);
+            fillVertex(vertices[vertexindex + 1], (position + (halfwidth - halfheight + offset)), particle->color, val + texOffset);
 
             val.set(particle->lb_uv.x - texOffset.x, particle->rt_uv.y - texOffset.y);
             val.set(val.x * costheta - val.y * sintheta, val.x * sintheta + val.y * costheta);
-            fillVertex(vertexindex + 2, (position + (-halfwidth + halfheight + offset)), particle->color, val + texOffset);
+            fillVertex(vertices[vertexindex + 2], (position + (-halfwidth + halfheight + offset)), particle->color, val + texOffset);
 
             val.set(particle->rt_uv.x - texOffset.x, particle->rt_uv.y - texOffset.y);
             val.set(val.x * costheta - val.y * sintheta, val.x * sintheta + val.y * costheta);
-            fillVertex(vertexindex + 3, (position + (halfwidth + halfheight + offset)), particle->color, val + texOffset);
+            fillVertex(vertices[vertexindex + 3], (position + (halfwidth + halfheight + offset)), particle->color, val + texOffset);
         }else{
             Mat4::createRotation(backward, -particle->zRotation, &pRotMat);
-            fillVertex(vertexindex    , (position + pRotMat * (- halfwidth - halfheight + offset)), particle->color, particle->lb_uv);
-            fillVertex(vertexindex + 1, (position + pRotMat * (halfwidth - halfheight + offset)), particle->color, Vec2(particle->rt_uv.x, particle->lb_uv.y));
-            fillVertex(vertexindex + 2, (position + pRotMat * (-halfwidth + halfheight + offset)), particle->color, Vec2(particle->lb_uv.x, particle->rt_uv.y));
-            fillVertex(vertexindex + 3, (position + pRotMat * (halfwidth + halfheight + offset)), particle->color, particle->rt_uv);
+            fillVertex(vertices[vertexindex]    , (position + pRotMat * (- halfwidth - halfheight + offset)), particle->color, particle->lb_uv);
+            fillVertex(vertices[vertexindex + 1], (position + pRotMat * (halfwidth - halfheight + offset)), particle->color, Vec2(particle->rt_uv.x, particle->lb_uv.y));
+            fillVertex(vertices[vertexindex + 2], (position + pRotMat * (-halfwidth + halfheight + offset)), particle->color, Vec2(particle->lb_uv.x, particle->rt_uv.y));
+            fillVertex(vertices[vertexindex + 3], (position + pRotMat * (halfwidth + halfheight + offset)), particle->color, particle->rt_uv);
         }
-
-        fillTriangle(index, vertexindex, vertexindex + 1, vertexindex + 3);
-        fillTriangle(index + 3, vertexindex, vertexindex + 3, vertexindex + 2);
 
         //_posuvcolors[vertexindex].position = (position + (- halfwidth - halfheight + halfwidth * offsetX + halfheight * offsetY));
         //_posuvcolors[vertexindex].color = particle->color;
@@ -237,36 +233,37 @@ void PUParticle3DQuadRender::render(Renderer* renderer, const Mat4 &transform, P
 
     }
     
-    _vertices.erase(_vertices.begin() + vertexindex, _vertices.end());
-    _indices.erase(_indices.begin() + index, _indices.end());
-    
-    if (!_vertices.empty() && !_indices.empty()){
-        _vertexBuffer->updateData(&_vertices[0], vertexindex * sizeof(_vertices[0]));
-        _indexBuffer->updateData(&_indices[0], index * sizeof(_indices[0]));
+    _stateBlock.setBlendFunc(particleSystem->getBlendFunc());
 
-        _stateBlock.setBlendFunc(particleSystem->getBlendFunc());
-        
-        _meshCommand.init(0.0);
-        _meshCommand.setSkipBatching(true);
-        _meshCommand.setTransparent(true);
+    _meshCommand.setSkipBatching(true);
+    _meshCommand.setTransparent(true);
+    addMeshCommand(renderer, index);
+}
 
-        _meshCommand.setVertexBuffer(_vertexBuffer);
-        _meshCommand.setIndexBuffer(_indexBuffer, MeshCommand::IndexFormat::U_SHORT);
-        _meshCommand.setIndexDrawInfo(0, index);
+PUParticle3DEntityRender::VertexInfo* PUParticle3DEntityRender::replaceVertices(std::size_t count)
+{
+    return static_cast<VertexInfo*>(_vertexBuffer->replaceData(count * sizeof(VertexInfo)));
+}
 
-        if (_texture)
-        {
-            _programState->setTexture(_locTexture, 0, _texture->getBackendTexture());
-        }
+void PUParticle3DEntityRender::addMeshCommand(Renderer* renderer, unsigned int indexCount)
+{
+    _meshCommand.init(0.0f);
+    _meshCommand.setVertexBuffer(_vertexBuffer);
+    _meshCommand.setIndexBuffer(_indexBuffer, MeshCommand::IndexFormat::U_SHORT);
+    _meshCommand.setIndexDrawInfo(0, indexCount);
 
-        auto uColor = Vec4(1, 1, 1, 1);
-        _programState->setUniform(_locColor, &uColor, sizeof(uColor));
-
-        auto &projectionMatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-        _programState->setUniform(_locPMatrix, &projectionMatrix.m, sizeof(projectionMatrix.m));
-
-        renderer->addCommand(&_meshCommand);
+    if (_texture)
+    {
+        _programState->setTexture(_locTexture, 0, _texture->getBackendTexture());
     }
+
+    auto uColor = Vec4(1, 1, 1, 1);
+    _programState->setUniform(_locColor, &uColor, sizeof(uColor));
+
+    auto &projectionMatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
+    _programState->setUniform(_locPMatrix, &projectionMatrix.m, sizeof(projectionMatrix.m));
+
+    renderer->addCommand(&_meshCommand);
 }
 
 void PUParticle3DEntityRender::onBeforeDraw()
@@ -418,18 +415,11 @@ void PUParticle3DQuadRender::determineUVCoords( PUParticle3D *particle )
     particle->rt_uv = particle->lb_uv + Vec2(_textureCoordsColStep, _textureCoordsRowStep);
 }
 
-void PUParticle3DQuadRender::fillVertex( unsigned short index, const Vec3 &pos, const Vec4 &color, const Vec2 &uv )
+void PUParticle3DQuadRender::fillVertex( VertexInfo &vertex, const Vec3 &pos, const Vec4 &color, const Vec2 &uv )
 {
-    _vertices[index].position = pos;
-    _vertices[index].color = color;
-    _vertices[index].uv = uv;
-}
-
-void PUParticle3DQuadRender::fillTriangle( unsigned short index, unsigned short v0, unsigned short v1, unsigned short v2 )
-{
-    _indices[index] = v0;
-    _indices[index + 1] = v1;
-    _indices[index + 2] = v2;
+    vertex.position = pos;
+    vertex.color = color;
+    vertex.uv = uv;
 }
 
 void PUParticle3DQuadRender::setType( Type type )
@@ -688,25 +678,28 @@ void PUParticle3DBoxRender::render( Renderer* renderer, const Mat4 &transform, P
     auto cameraMat = camera->getNodeToWorldTransform();
     Vec3 backward(cameraMat.m[8], cameraMat.m[9], cameraMat.m[10]);
 
-    if (_vertexBuffer == nullptr && _indexBuffer == nullptr){
+    if (_vertexBuffer == nullptr){
         size_t stride = sizeof(VertexInfo);
-        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 8 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
+        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * 8 * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
         if (_vertexBuffer == nullptr)
         {
             CCLOG("PUParticle3DBoxRender::render create vertex buffer failed");
             return;
         }
-        _vertices.resize(8 * particleSystem->getParticleQuota());
+    }
 
-        _indexBuffer = backend::Device::getInstance()->newBuffer(sizeof(uint16_t) * 36 * particleSystem->getParticleQuota(), backend::BufferType::INDEX, backend::BufferUsage::DYNAMIC);
+    if (_indexBuffer == nullptr || _indexBuffer->isContentLost()){
+        reBuildIndices(particleSystem->getParticleQuota());
         if (_indexBuffer == nullptr)
         {
             CCLOG("PUParticle3DBoxRender::render create index buffer failed");
             return;
         }
-        _indices.resize(36 * particleSystem->getParticleQuota());
-        reBuildIndices(particleSystem->getParticleQuota());
     }
+
+    auto vertices = replaceVertices(particlePool.getActiveDataList().size() * 8);
+    if (vertices == nullptr)
+        return;
 
     unsigned int vertexindex = 0;
     unsigned int index = 0;
@@ -720,115 +713,66 @@ void PUParticle3DBoxRender::render( Renderer* renderer, const Mat4 &transform, P
         float halfDepth = particle->depth * 0.5f;
         Mat4::createRotation(backward, particle->zRotation, &texRot);
         val = texRot * Vec3(0.0f, 0.75f, 0.0);
-        _vertices[vertexindex + 0].position = particle->position + Vec3(-halfWidth, -halfHeight, halfDepth);
-        _vertices[vertexindex + 0].color = particle->color;
-        _vertices[vertexindex + 0].uv.x = val.x; _vertices[vertexindex + 0].uv.y = val.y; 
+        vertices[vertexindex + 0].position = particle->position + Vec3(-halfWidth, -halfHeight, halfDepth);
+        vertices[vertexindex + 0].color = particle->color;
+        vertices[vertexindex + 0].uv.x = val.x; vertices[vertexindex + 0].uv.y = val.y;
         val = texRot * Vec3(0.0f, 0.25f, 0.0);
-        _vertices[vertexindex + 1].position = particle->position + Vec3(halfWidth, -halfHeight, halfDepth);
-        _vertices[vertexindex + 1].color = particle->color;
-        _vertices[vertexindex + 1].uv.x = val.x; _vertices[vertexindex + 1].uv.y = val.y;
+        vertices[vertexindex + 1].position = particle->position + Vec3(halfWidth, -halfHeight, halfDepth);
+        vertices[vertexindex + 1].color = particle->color;
+        vertices[vertexindex + 1].uv.x = val.x; vertices[vertexindex + 1].uv.y = val.y;
         val = texRot * Vec3(0.5f, 0.25f, 0.0);
-        _vertices[vertexindex + 2].position = particle->position + Vec3(halfWidth, halfHeight, halfDepth);
-        _vertices[vertexindex + 2].color = particle->color;
-        _vertices[vertexindex + 2].uv.x = val.x; _vertices[vertexindex + 2].uv.y = val.y;
+        vertices[vertexindex + 2].position = particle->position + Vec3(halfWidth, halfHeight, halfDepth);
+        vertices[vertexindex + 2].color = particle->color;
+        vertices[vertexindex + 2].uv.x = val.x; vertices[vertexindex + 2].uv.y = val.y;
         val = texRot * Vec3(0.5f, 0.75f, 0.0);
-        _vertices[vertexindex + 3].position = particle->position + Vec3(-halfWidth, halfHeight, halfDepth);
-        _vertices[vertexindex + 3].color = particle->color;
-        _vertices[vertexindex + 3].uv.x = val.x; _vertices[vertexindex + 3].uv.y = val.y;
+        vertices[vertexindex + 3].position = particle->position + Vec3(-halfWidth, halfHeight, halfDepth);
+        vertices[vertexindex + 3].color = particle->color;
+        vertices[vertexindex + 3].uv.x = val.x; vertices[vertexindex + 3].uv.y = val.y;
 
         val = texRot * Vec3(0.0f, 0.0f, 0.0);
-        _vertices[vertexindex + 4].position = particle->position + Vec3(halfWidth, -halfHeight, -halfDepth);
-        _vertices[vertexindex + 4].color = particle->color;
-        _vertices[vertexindex + 4].uv.x = val.x; _vertices[vertexindex + 4].uv.y = val.y;
+        vertices[vertexindex + 4].position = particle->position + Vec3(halfWidth, -halfHeight, -halfDepth);
+        vertices[vertexindex + 4].color = particle->color;
+        vertices[vertexindex + 4].uv.x = val.x; vertices[vertexindex + 4].uv.y = val.y;
         val = texRot * Vec3(0.0f, 1.0f, 0.0);
-        _vertices[vertexindex + 5].position = particle->position + Vec3(-halfWidth, -halfHeight, -halfDepth);
-        _vertices[vertexindex + 5].color = particle->color;
-        _vertices[vertexindex + 5].uv.x = val.x; _vertices[vertexindex + 5].uv.y = val.y;
+        vertices[vertexindex + 5].position = particle->position + Vec3(-halfWidth, -halfHeight, -halfDepth);
+        vertices[vertexindex + 5].color = particle->color;
+        vertices[vertexindex + 5].uv.x = val.x; vertices[vertexindex + 5].uv.y = val.y;
         val = texRot * Vec3(0.5f, 1.0f, 0.0);
-        _vertices[vertexindex + 6].position = particle->position + Vec3(-halfWidth, halfHeight, -halfDepth);
-        _vertices[vertexindex + 6].color = particle->color;
-        _vertices[vertexindex + 6].uv.x = val.x; _vertices[vertexindex + 6].uv.y = val.y;
+        vertices[vertexindex + 6].position = particle->position + Vec3(-halfWidth, halfHeight, -halfDepth);
+        vertices[vertexindex + 6].color = particle->color;
+        vertices[vertexindex + 6].uv.x = val.x; vertices[vertexindex + 6].uv.y = val.y;
         val = texRot * Vec3(0.5f, 0.0f, 0.0);
-        _vertices[vertexindex + 7].position = particle->position + Vec3(halfWidth, halfHeight, -halfDepth);
-        _vertices[vertexindex + 7].color = particle->color;
-        _vertices[vertexindex + 7].uv.x = val.x; _vertices[vertexindex + 7].uv.y = val.y;
+        vertices[vertexindex + 7].position = particle->position + Vec3(halfWidth, halfHeight, -halfDepth);
+        vertices[vertexindex + 7].color = particle->color;
+        vertices[vertexindex + 7].uv.x = val.x; vertices[vertexindex + 7].uv.y = val.y;
 
         vertexindex += 8;
         index += 36;
     }
 
-    if (!_vertices.empty() && !_indices.empty()){
-        _vertexBuffer->updateData(&_vertices[0], vertexindex * sizeof(_vertices[0]));
-        _indexBuffer->updateData(&_indices[0], sizeof(_indices[0]) * _indices.size());
-
-        _stateBlock.setBlendFunc(_particleSystem->getBlendFunc());
-
-        auto uColor = Vec4(1, 1, 1, 1);
-        _programState->setUniform(_locColor, &uColor, sizeof(uColor));
-        
-        if (_texture)
-        {
-            _programState->setTexture(_locTexture, 0, _texture->getBackendTexture());
-        }
-
-        auto &projectionMatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-        _programState->setUniform(_locPMatrix, &projectionMatrix.m, sizeof(projectionMatrix.m));
-
-        _meshCommand.setIndexDrawInfo(0, _indices.size());
-
-        renderer->addCommand(&_meshCommand);
-    }
+    _stateBlock.setBlendFunc(_particleSystem->getBlendFunc());
+    addMeshCommand(renderer, index);
 }
 
-void PUParticle3DBoxRender::reBuildIndices(unsigned short count)
+void PUParticle3DBoxRender::reBuildIndices(unsigned int count)
 {
-    unsigned short vertexIndex = 0;
-    for (unsigned short i = 0; i < 36 * count;){
-        //front
-        _indices[i++] = vertexIndex + 0;
-        _indices[i++] = vertexIndex + 2;
-        _indices[i++] = vertexIndex + 3;
-        _indices[i++] = vertexIndex + 0;
-        _indices[i++] = vertexIndex + 1;
-        _indices[i++] = vertexIndex + 2;
-        //right
-        _indices[i++] = vertexIndex + 1;
-        _indices[i++] = vertexIndex + 7;
-        _indices[i++] = vertexIndex + 2;
-        _indices[i++] = vertexIndex + 1;
-        _indices[i++] = vertexIndex + 4;
-        _indices[i++] = vertexIndex + 7;
-        //back
-        _indices[i++] = vertexIndex + 4;
-        _indices[i++] = vertexIndex + 6;
-        _indices[i++] = vertexIndex + 7;
-        _indices[i++] = vertexIndex + 4;
-        _indices[i++] = vertexIndex + 5;
-        _indices[i++] = vertexIndex + 6;
-        //left
-        _indices[i++] = vertexIndex + 5;
-        _indices[i++] = vertexIndex + 3;
-        _indices[i++] = vertexIndex + 6;
-        _indices[i++] = vertexIndex + 5;
-        _indices[i++] = vertexIndex + 0;
-        _indices[i++] = vertexIndex + 3;
-        //top
-        _indices[i++] = vertexIndex + 3;
-        _indices[i++] = vertexIndex + 7;
-        _indices[i++] = vertexIndex + 6;
-        _indices[i++] = vertexIndex + 3;
-        _indices[i++] = vertexIndex + 2;
-        _indices[i++] = vertexIndex + 7;
-        //bottom
-        _indices[i++] = vertexIndex + 5;
-        _indices[i++] = vertexIndex + 1;
-        _indices[i++] = vertexIndex + 0;
-        _indices[i++] = vertexIndex + 5;
-        _indices[i++] = vertexIndex + 4;
-        _indices[i++] = vertexIndex + 1;
-
-        vertexIndex += 8;
+    static const uint16_t corners[] = {
+        0, 2, 3, 0, 1, 2, //front
+        1, 7, 2, 1, 4, 7, //right
+        4, 6, 7, 4, 5, 6, //back
+        5, 3, 6, 5, 0, 3, //left
+        3, 7, 6, 3, 2, 7, //top
+        5, 1, 0, 5, 4, 1, //bottom
+    };
+    std::vector<uint16_t> indices;
+    indices.reserve(36 * count);
+    for (unsigned int i = 0; i < count; ++i)
+    {
+        for (auto corner : corners)
+            indices.push_back(static_cast<uint16_t>(i * 8 + corner));
     }
+    CC_SAFE_RELEASE(_indexBuffer);
+    _indexBuffer = newIndexBuffer(indices);
 }
 
 PUParticle3DBoxRender* PUParticle3DBoxRender::clone()
@@ -866,26 +810,28 @@ void PUSphereRender::render( Renderer* renderer, const Mat4 &transform, Particle
 
     unsigned int vertexCount = (_numberOfRings + 1) * (_numberOfSegments + 1);
     unsigned int indexCount = 6 * _numberOfRings * (_numberOfSegments + 1);
-    if (_vertexBuffer == nullptr && _indexBuffer == nullptr){
+    if (_vertexBuffer == nullptr){
         size_t stride = sizeof(VertexInfo);
-        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * vertexCount * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::DYNAMIC);
+        _vertexBuffer = backend::Device::getInstance()->newBuffer(stride * vertexCount * particleSystem->getParticleQuota(), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
         if (_vertexBuffer == nullptr)
         {
             CCLOG("PUSphereRender::render create vertex buffer failed");
             return;
         }
-        _vertices.resize(vertexCount * particleSystem->getParticleQuota());
+    }
 
-        _indexBuffer = backend::Device::getInstance()->newBuffer(sizeof(uint16_t) * indexCount * particleSystem->getParticleQuota(), backend::BufferType::INDEX, backend::BufferUsage::DYNAMIC);
+    if (_indexBuffer == nullptr || _indexBuffer->isContentLost()){
+        buildBuffers(particleSystem->getParticleQuota());
         if (_indexBuffer == nullptr)
         {
             CCLOG("PUSphereRender::render create index buffer failed");
             return;
         }
-        _indices.resize(indexCount * particleSystem->getParticleQuota());
-
-        buildBuffers(particleSystem->getParticleQuota());
     }
+
+    auto vertices = replaceVertices(particlePool.getActiveDataList().size() * vertexCount);
+    if (vertices == nullptr)
+        return;
 
     unsigned int vertexindex = 0;
     unsigned int index = 0;
@@ -908,49 +854,29 @@ void PUSphereRender::render( Renderer* renderer, const Mat4 &transform, Particle
         mat.m[14] = particle->position.z;
 
         for (unsigned int i = 0; i < vertexCount; ++i){
-            val = texRot * Vec3(_vertexTemplate[vertexindex + i].uv.x, _vertexTemplate[vertexindex + i].uv.y, 0.0f);
-            mat.transformPoint(_vertexTemplate[vertexindex + i].position, &_vertices[vertexindex + i].position);
-            _vertices[vertexindex + i].color = particle->color;
-            _vertices[vertexindex + i].uv.x = val.x; _vertices[vertexindex + i].uv.y = val.y;
+            val = texRot * Vec3(_vertexTemplate[i].uv.x, _vertexTemplate[i].uv.y, 0.0f);
+            mat.transformPoint(_vertexTemplate[i].position, &vertices[vertexindex + i].position);
+            vertices[vertexindex + i].color = particle->color;
+            vertices[vertexindex + i].uv.x = val.x; vertices[vertexindex + i].uv.y = val.y;
         }
         vertexindex += vertexCount;
         index += indexCount;
     }
 
-    if (!_vertices.empty() && !_indices.empty()){
-        _meshCommand.init(0.0f);
-
-        _vertexBuffer->updateData(&_vertices[0], vertexindex * sizeof(_vertices[0]));
-        _indexBuffer->updateData(&_indices[0], index * sizeof(_indices[0]));
-
-        _meshCommand.setVertexBuffer(_vertexBuffer);
-        _meshCommand.setIndexBuffer(_indexBuffer, MeshCommand::IndexFormat::U_SHORT);
-        _meshCommand.setIndexDrawInfo(0, index);
-
-        auto uColor = Vec4(1, 1, 1, 1);
-        _programState->setUniform(_locColor, &uColor, sizeof(uColor));
-
-        if (_texture)
-        {
-            _programState->setTexture(_locTexture, 0, _texture->getBackendTexture());
-        }
-
-        auto &projectionMatrix = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-        _programState->setUniform(_locPMatrix, &projectionMatrix.m, sizeof(projectionMatrix.m));
-
-        renderer->addCommand(&_meshCommand);
-    }
+    addMeshCommand(renderer, index);
 }
 
-void PUSphereRender::buildBuffers( unsigned short count )
+void PUSphereRender::buildBuffers( unsigned int count )
 {
     float stepRingAngle = (M_PI / _numberOfRings);
     float stepSegmentAngle = (2.0 * M_PI / _numberOfSegments);
 
     unsigned short vertexIndex = 0;
-    unsigned short index = 0;
+    std::vector<uint16_t> indices;
+    indices.reserve(6 * _numberOfRings * (_numberOfSegments + 1) * count);
+    _vertexTemplate.clear();
 
-    for (unsigned short i = 0; i < count; ++i){
+    for (unsigned int i = 0; i < count; ++i){
         for(unsigned int ring = 0; ring <= _numberOfRings; ring++)
         {
             float r0 = sinf (ring * stepRingAngle);
@@ -975,18 +901,17 @@ void PUSphereRender::buildBuffers( unsigned short count )
                 if (ring != _numberOfRings)
                 {
                     // each vertex (except the last) has six indices pointing to it
-                    _indices[index++] = vertexIndex + _numberOfSegments + 1;
-                    _indices[index++] = vertexIndex;
-                    _indices[index++] = vertexIndex + _numberOfSegments;
-                    _indices[index++] = vertexIndex + _numberOfSegments + 1;
-                    _indices[index++] = vertexIndex + 1;
-                    _indices[index++] = vertexIndex;
+                    for (unsigned int offset : {_numberOfSegments + 1, 0, _numberOfSegments + 0, _numberOfSegments + 1, 1, 0})
+                        indices.push_back(static_cast<uint16_t>(vertexIndex + offset));
                 }
                 ++vertexIndex;
-                _vertexTemplate.push_back(vi);
+                if (i == 0)
+                    _vertexTemplate.push_back(vi);
             }
         }
     }
+    CC_SAFE_RELEASE(_indexBuffer);
+    _indexBuffer = newIndexBuffer(indices);
 }
 
 PUSphereRender::PUSphereRender()

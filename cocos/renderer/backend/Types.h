@@ -34,7 +34,12 @@ CC_BACKEND_BEGIN
 enum class BufferUsage : uint32_t
 {
     STATIC,
-    DYNAMIC
+    DYNAMIC,
+    /**
+     * For content that is new in every frame. It has to be set as a whole and can only be drawn until the frame ends. All
+     * such buffers are uploaded together, so many small ones cost little.
+     */
+    STREAM
 };
 
 enum class BufferType : uint32_t

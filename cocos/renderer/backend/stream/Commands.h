@@ -176,6 +176,7 @@ struct UpdateBufferCommand
     uint32_t size;
     int32_t payload;    ///< Payload to release after use, -1 when the data lives in the packet.
     uint32_t replaceAll; ///< The buffer's whole content is replaced and becomes `size` bytes.
+    uint32_t streamChunk; ///< Which of FramePacket::streamChunks() has the data. Only for BufferUsage::STREAM.
 };
 
 struct DestroyBufferCommand
@@ -308,6 +309,7 @@ struct NativeCallCommand
     const NativeCall* call;
 };
 
+/** The end of a frame. Every frame has one, also if the view shows the frames itself: what is kept for some frames counts them. */
 struct PresentCommand
 {
     CommandHeader header;
