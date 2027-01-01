@@ -589,7 +589,7 @@ Scene* streaks()
     auto scene = Scene::create();
     for (int i = 0; i < count; ++i)
     {
-        auto streak = MotionStreak::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<GLubyte>(i * 37), static_cast<GLubyte>(i * 91 + 80), 200), s_streak);
+        auto streak = MotionStreak::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<uint8_t>(i * 37), static_cast<uint8_t>(i * 91 + 80), 200), s_streak);
         streak->setFastMode(i % 2 == 0);
         const auto center = gridPosition(i, 20) + Vec2(0.0f, 20.0f);
         float time = i * 0.1f;
@@ -612,7 +612,7 @@ Scene* streaks3D()
     auto scene = Scene::create();
     for (int i = 0; i < count; ++i)
     {
-        auto streak = MotionStreak3D::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<GLubyte>(i * 37), static_cast<GLubyte>(i * 91 + 80), 200), s_streak);
+        auto streak = MotionStreak3D::create(1.5f, 1.0f, 6.0f, Color3B(static_cast<uint8_t>(i * 37), static_cast<uint8_t>(i * 91 + 80), 200), s_streak);
         streak->setSweepAxis(Vec3::UNIT_Y);
         const auto center = gridPosition(i, 20) + Vec2(0.0f, 20.0f);
         float time = i * 0.1f;
@@ -1816,7 +1816,7 @@ void GoldenRunner::disableVerticalSync(GLView* view)
 
 void GoldenRunner::drawUpright(GLView* view)
 {
-#if defined(CC_PLATFORM_PC) && COCOS2D_VERSION >= 0x00040000
+#if defined(CC_PLATFORM_PC) && COCOS2D_VERSION >= 0x00040000 && !defined(CC_USE_METAL)
     if (option("CC_GOLDEN_UPRIGHT", "0") != "1" || option("CC_GOLDEN_BACKEND", "") == "vulkan")
         return;
     // The executor takes what is bound now for the window. It is big enough for every size the cases choose.

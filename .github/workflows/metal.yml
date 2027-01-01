@@ -13,7 +13,7 @@ defaults:
     shell: bash # Unlike the default, it fails if any command of a pipe does.
 
 env:
-  CONFIGURE: -GXcode -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  CONFIGURE: -GXcode -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_FLAGS=-ferror-limit=0
   BUILD: --config Release --target cpp-tests -- -quiet -IDEBuildingContinueBuildingAfterErrors=YES
   ERRORS: "error:|Undefined symbols|referenced from|ld: |CMake Error"
 

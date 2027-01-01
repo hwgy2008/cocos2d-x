@@ -415,7 +415,7 @@ target_link_libraries(${APP_NAME} cocos2d)
 # reaches into the engine, whose internal headers are C++20
 if(MSVC)
     set_source_files_properties(Classes/RenderRegression.cpp Classes/ExecutorRules.cpp PROPERTIES COMPILE_OPTIONS /std:c++20 SKIP_PRECOMPILE_HEADERS ON)
-elseif(ANDROID)
+else()
     set_source_files_properties(Classes/RenderRegression.cpp Classes/ExecutorRules.cpp PROPERTIES COMPILE_OPTIONS -std=gnu++20 SKIP_PRECOMPILE_HEADERS ON)
 endif()
 target_include_directories(${APP_NAME}

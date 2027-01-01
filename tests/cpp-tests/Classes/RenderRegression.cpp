@@ -191,7 +191,7 @@ struct Subject
 
 // Written as numbers: the constants of Color3B may not be initialized yet when this array is.
 const Color3B COLORS[] = {Color3B(255, 255, 255), Color3B(255, 0, 0), Color3B(40, 200, 90), Color3B(255, 128, 0)};
-const GLubyte OPACITIES[] = {255, 128, 40};
+const uint8_t OPACITIES[] = {255, 128, 40};
 
 template <typename T>
 Property property(const char* name, int values, std::function<void(T*, int)> set)
@@ -1455,9 +1455,9 @@ struct SpineCrowd
             const float scale = (i == 18 ? 180 : 100) / std::max(box.size.width, box.size.height);
             node->setScale(scale);
             node->setPosition(Vec2((i % 8 - 3.5f) * 50, (i / 8 - 1) * 85) - Vec2(box.getMidX(), box.getMidY()) * scale);
-            node->setColor(Color3B(static_cast<GLubyte>(255 - i * 5), static_cast<GLubyte>(i * 37 + 90), static_cast<GLubyte>(i * 91 + 60)));
+            node->setColor(Color3B(static_cast<uint8_t>(255 - i * 5), static_cast<uint8_t>(i * 37 + 90), static_cast<uint8_t>(i * 91 + 60)));
             if (i % 2)
-                node->setOpacity(static_cast<GLubyte>(i * 7 + 80));
+                node->setOpacity(static_cast<uint8_t>(i * 7 + 80));
             node->setVisible(i != 5);
             node->setGlobalZOrder(i == 16 ? 0.5f : 0);
             root->addChild(node, i < 3 ? -1 : i < 21 ? 0 : 1);
@@ -1610,12 +1610,12 @@ white
         const float time = i * 0.00637f;
         auto node = spine.create("change", time);
         node->setPosition(center() + Vec2((i % 25 - 12) * 18.0f, (i / 25 - 5.5f) * 18));
-        node->setColor(Color3B(static_cast<GLubyte>(255 - i % 97), static_cast<GLubyte>(i * 37 + 11), static_cast<GLubyte>(i * 91 + 60)));
-        node->setOpacity(static_cast<GLubyte>(i % 2 ? 255 - i % 151 : 255));
+        node->setColor(Color3B(static_cast<uint8_t>(255 - i % 97), static_cast<uint8_t>(i * 37 + 11), static_cast<uint8_t>(i * 91 + 60)));
+        node->setOpacity(static_cast<uint8_t>(i % 2 ? 255 - i % 151 : 255));
         root->addChild(node);
         nodes.push_back(node);
         const float ratio = 1 - std::abs(1 - time);
-        const auto mix = [&](GLubyte Color4B::*channel) { return colors[0].*channel + (colors[1].*channel - colors[0].*channel) * ratio; };
+        const auto mix = [&](uint8_t Color4B::*channel) { return colors[0].*channel + (colors[1].*channel - colors[0].*channel) * ratio; };
         const float alpha = mix(&Color4B::a) / 255 * node->getOpacity() / 255;
         const auto tint = node->getColor();
         expected.emplace_back(mix(&Color4B::r) * tint.r / 255 * alpha, mix(&Color4B::g) * tint.g / 255 * alpha, mix(&Color4B::b) * tint.b / 255 * alpha, 0);
@@ -3887,7 +3887,7 @@ std::string highpReachesTheScreen()
         const auto picture = takePicture();
         for (std::size_t i = 0; i < colors.size(); ++i)
         {
-            const auto expected = static_cast<GLubyte>(colors[i] + 1);
+            const auto expected = static_cast<uint8_t>(colors[i] + 1);
             const auto problem = checkColor(picture, positionOf(i) + Vec2(10, 10), Color3B(expected, expected, expected), item.first, item.second);
             if (!problem.empty())
                 return problem;
@@ -3925,7 +3925,7 @@ std::string pointsHaveCoordinates()
             for (const float y : {-OFFSET, OFFSET})
             {
                 const auto position = center() + Vec2(x, y) / scale;
-                const Color3B expected(static_cast<GLubyte>((0.5f + x / SIZE) * 255), static_cast<GLubyte>((0.5f - y / SIZE) * 255), y > 0 ? 255 : 0);
+                const Color3B expected(static_cast<uint8_t>((0.5f + x / SIZE) * 255), static_cast<uint8_t>((0.5f - y / SIZE) * 255), y > 0 ? 255 : 0);
                 const auto found = checkColor(picture, position, expected, StringUtils::format("%s at %.0f,%.0f", where.c_str(), x, y), 8);
                 problem += (problem.empty() || found.empty() ? "" : "; ") + found;
             }
@@ -3995,7 +3995,7 @@ std::string checkParticles(const char* name, PURender* render)
     // The indices of so many spheres cannot be counted with 16 bits.
     const int COLUMNS = 10, COUNT = COLUMNS * COLUMNS;
     const auto positionOf = [&](int i) { return center() + Vec2(i % COLUMNS - 4.5f, i / COLUMNS - 4.5f) * 24; };
-    const auto colorOf = [&](int i) { return Color3B(static_cast<GLubyte>(50 + i % COLUMNS * 20), static_cast<GLubyte>(50 + i / COLUMNS * 20), 128); };
+    const auto colorOf = [&](int i) { return Color3B(static_cast<uint8_t>(50 + i % COLUMNS * 20), static_cast<uint8_t>(50 + i / COLUMNS * 20), 128); };
     auto particles = RestingParticles::create(render, COUNT, [&](PUParticle3D* particle, int i) {
         const auto position = positionOf(i);
         const Color4F color(colorOf(i));
