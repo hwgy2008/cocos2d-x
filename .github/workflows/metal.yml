@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11" # download-deps.py needs distutils, which newer versions do not have.
       - name: Show the graphics device
         run: |
           echo 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "no Metal device")' > device.swift
@@ -67,6 +70,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11" # See above.
       - name: Fetch resources and libraries
         run: |
           git config --global url."https://github.com/".insteadOf "git://github.com/"
