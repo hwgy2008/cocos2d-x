@@ -91,6 +91,7 @@ struct MTLTextureResource : CommonTexture
     uint64_t lastUpload = 0;     ///< Serial of the last frame that wrote it before all of its commands.
 
     bool isRenderTarget() const { return usage == TextureUsage::RENDER_TARGET; }
+    bool hasAttachmentStorage() const { return object && (object.get().usage & MTLTextureUsageRenderTarget); }
 };
 
 struct MTLProgramResource : CommonProgram
@@ -107,7 +108,6 @@ struct MTLTypes
     using Program = MTLProgramResource;
     struct Traits : CommonTraits
     {
-        static constexpr bool REPEATS_ANY_SIZE = true;
         static constexpr bool CLEARS_INSIDE_PASSES = false;
     };
 };
@@ -250,7 +250,7 @@ private:
     Owned<id<MTLBuffer>> acquireBuffer(NSUInteger length);
     void recycleBuffer(Owned<id<MTLBuffer>> buffer, uint64_t lastUse);
     /** Memory with a copy of the data that stays valid until this frame's commands have completed. */
-    id<MTLBuffer> transientBuffer(const void* data, NSUInteger length);
+    id<MTLBuffer> transientBuffer(const void* data, NSUInteger length, NSUInteger reverseRowBytes = 0);
     void trimBuffers();
 
     // ---- textures

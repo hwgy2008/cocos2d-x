@@ -64,7 +64,8 @@ def run_shard(exe, out, shard, shards, args):
 def validate_metal(exe, out, args):
     """Isolate GPU faults: the OS may reject all later command buffers of a process after a hang."""
     failed = False
-    for case in ("VertexShadersCanReadTextures", "PropertyProgressTimer", "MissingInputsHaveDefaults",
+    for case in ("VertexTextureOnly", "VertexTextureWithUpdates", "VertexTextureWithFragmentReader",
+                 "VertexShadersCanReadTextures", "PropertyProgressTimer", "MissingInputsHaveDefaults",
                  "SpineColorsAreComputedExactly", "PointsHaveCoordinates", "RuleNothingWrong"):
         directory = out / ("validation_" + case)
         directory.mkdir(exist_ok=True)
@@ -74,11 +75,13 @@ def validate_metal(exe, out, args):
         probe = argparse.Namespace(**vars(args))
         probe.filter = "Regression/" + case
         probe.env = [*args.env, "MTL_DEBUG_LAYER=1"]
+        if case.startswith("Vertex") or case == "SpineColorsAreComputedExactly":
+            probe.env.append("MTL_SHADER_VALIDATION=1")
         crashes = run_shard(exe, directory, 0, 1, probe)
         lines = result.read_text(encoding="utf-8", errors="replace").splitlines() if result.exists() else []
         errors = (directory / "errors_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
         messages = (directory / "log_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
-        errors = [line for line in errors if "failed assertion" in line or "Validation Error" in line]
+        errors = [line for line in errors if "failed assertion" in line or "validation error" in line.lower()]
         errors.extend(line for line in messages if "render error:" in line)
         passed = [line for line in lines if line.startswith("pass ") and line.endswith(" " + probe.filter)]
         ok = len(passed) == 1 and lines[-1] == "end" and not crashes and not errors

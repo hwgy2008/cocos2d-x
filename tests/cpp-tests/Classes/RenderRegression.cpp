@@ -4291,31 +4291,37 @@ std::string missingInputsHaveDefaults()
     return checkColor(takePicture(), center(), color, "the square");
 }
 
-std::string vertexShadersCanReadTextures()
+std::string checkVertexTexture(bool fragmentReader, bool updates)
 {
-    // Vulkan prepares textures for fragment shaders only until the first program does this.
+    // Distinguish sampling in a vertex shader from hazards introduced by a second reader or an upload.
     const Color3B colors[] = {Color3B(250, 120, 20), Color3B(20, 130, 240)};
     const auto texture = createPlainTexture(colors[0]);
     auto root = Node::create();
-    auto sprite = Sprite::createWithTexture(texture);
-    sprite->setScale(10);
-    sprite->setPosition(center() + Vec2(150, 0));
-    root->addChild(sprite);
+    if (fragmentReader)
+    {
+        auto sprite = Sprite::createWithTexture(texture);
+        sprite->setScale(10);
+        sprite->setPosition(center() + Vec2(150, 0));
+        root->addChild(sprite);
+    }
     show(root);
     GoldenRunner::runFrames(2);
     root->addChild(createSquare("regression_VertexTexture", texture));
     for (const auto& color : colors)
     {
-        std::vector<unsigned char> pixels;
-        for (int i = 0; i < 16; ++i)
-            pixels.insert(pixels.end(), {color.r, color.g, color.b, 255});
-        texture->updateWithData(pixels.data(), 0, 0, 4, 4);
+        if (updates)
+        {
+            std::vector<unsigned char> pixels;
+            for (int i = 0; i < 16; ++i)
+                pixels.insert(pixels.end(), {color.r, color.g, color.b, 255});
+            texture->updateWithData(pixels.data(), 0, 0, 4, 4);
+        }
         GoldenRunner::runFrames(1);
         const auto picture = takePicture();
         auto problem = checkColor(picture, center(), color, "the square");
-        if (problem.empty())
+        if (problem.empty() && fragmentReader)
             problem = checkColor(picture, center() + Vec2(150, 0), color, "the sprite");
-        if (!problem.empty())
+        if (!problem.empty() || !updates)
             return problem;
     }
     return "";
@@ -5248,7 +5254,10 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
                  return problem;
              }},
             {"MissingInputsHaveDefaults", missingInputsHaveDefaults},
-            {"VertexShadersCanReadTextures", vertexShadersCanReadTextures},
+            {"VertexShadersCanReadTextures", [] { return checkVertexTexture(true, true); }},
+            {"VertexTextureOnly", [] { return checkVertexTexture(false, false); }},
+            {"VertexTextureWithUpdates", [] { return checkVertexTexture(false, true); }},
+            {"VertexTextureWithFragmentReader", [] { return checkVertexTexture(true, false); }},
             {"MistakesStayHarmless", mistakesStayHarmless},
 #if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32
             {"WindowCanChangeAtAnyTime", windowCanChangeAtAnyTime},

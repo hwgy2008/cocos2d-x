@@ -26,11 +26,13 @@
 #include "NativeRenderContextMTL.h"
 #include "platform/CCPlatformConfig.h"
 #include "renderer/backend/DeviceInfo.h"
+#include "renderer/backend/shader/ShaderPrecision.h"
 
 #include "glsl_optimizer.h"
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 CC_BACKEND_BEGIN
 
@@ -622,7 +624,7 @@ void MTLExecutor::recycleBuffer(Owned<id<MTLBuffer>> buffer, uint64_t lastUse)
     _freeBuffers.emplace(length, FreeBuffer{std::move(buffer), lastUse});
 }
 
-id<MTLBuffer> MTLExecutor::transientBuffer(const void* data, NSUInteger length)
+id<MTLBuffer> MTLExecutor::transientBuffer(const void* data, NSUInteger length, NSUInteger reverseRowBytes)
 {
     auto buffer = acquireBuffer(length);
     id<MTLBuffer> object = buffer.get();
@@ -631,10 +633,17 @@ id<MTLBuffer> MTLExecutor::transientBuffer(const void* data, NSUInteger length)
         error("out of memory for " + std::to_string(length) + " bytes of frame data");
         return nil;
     }
-    if (data)
-        std::memcpy(object.contents, data, length);
-    else
+    if (!data)
         std::memset(object.contents, 0, length);
+    else if (reverseRowBytes && reverseRowBytes < length)
+    {
+        const auto source = static_cast<const uint8_t*>(data);
+        auto destination = static_cast<uint8_t*>(object.contents);
+        for (NSUInteger offset = 0; offset < length; offset += reverseRowBytes)
+            std::memcpy(destination + offset, source + length - offset - reverseRowBytes, reverseRowBytes);
+    }
+    else
+        std::memcpy(object.contents, data, length);
     recycleBuffer(std::move(buffer), _serial);
     return object;
 }
@@ -766,7 +775,10 @@ void MTLExecutor::markWritten(Texture& texture)
 void MTLExecutor::writeTexture(Texture& texture, const UploadTextureCommand& command, const void* data)
 {
     const auto layout = rowLayout(texture.format, command.width, command.height, texture.bitsPerElement);
-    const auto region = MTLRegionMake2D(command.x, command.y, command.width, command.height);
+    // Render targets use window coordinates. Image textures keep the original row order of the file.
+    const bool target = texture.hasAttachmentStorage();
+    const auto y = target ? rules::levelSize(texture.height, command.level) - command.y - command.height : command.y;
+    const auto region = MTLRegionMake2D(command.x, y, command.width, command.height);
     const NSUInteger imageBytes = layout.rowBytes ? layout.rowBytes * layout.rows : command.size;
     id<MTLTexture> object = texture.object.get();
 
@@ -783,7 +795,7 @@ void MTLExecutor::writeTexture(Texture& texture, const UploadTextureCommand& com
         return;
     }
 
-    id<MTLBuffer> staging = transientBuffer(data, imageBytes);
+    id<MTLBuffer> staging = transientBuffer(data, imageBytes, target ? layout.rowBytes : 0);
     if (!staging)
         return;
     MTLBlitOption options = MTLBlitOptionNone;
@@ -812,13 +824,13 @@ void MTLExecutor::uploadTexture(Texture& texture, const UploadTextureCommand& co
         return;
     if (command.data && isDepthFormat(texture.format))
         return errorOnce("a texture for depth cannot be filled by the game");
-    if (!command.data && (texture.object.get().usage & MTLTextureUsageRenderTarget))
+    if (!command.data && texture.hasAttachmentStorage())
     {
         texture.clearBeforeUse = true;
         return;
     }
 
-    if (command.level > 0 && !texture.hasLevels && !expandTexture(texture, true, texture.object.get().usage & MTLTextureUsageRenderTarget))
+    if (command.level > 0 && !texture.hasLevels && !expandTexture(texture, true, texture.hasAttachmentStorage()))
         return;
     const void* data = command.data;
     std::vector<uint8_t> expanded;
@@ -849,7 +861,7 @@ void MTLExecutor::generateMipmaps(Texture& texture)
 {
     if (!texture.object || !canGenerateMipmaps(texture.format) || (texture.width == 1 && texture.height == 1))
         return;
-    if (!texture.hasLevels && !expandTexture(texture, true, texture.object.get().usage & MTLTextureUsageRenderTarget))
+    if (!texture.hasLevels && !expandTexture(texture, true, texture.hasAttachmentStorage()))
         return;
     [blitEncoder(texture.lastUse) generateMipmapsForTexture:texture.object.get()];
     markWritten(texture);
@@ -887,6 +899,37 @@ void MTLExecutor::clearIfNeeded(Texture& texture)
 
 // ---- programs --------------------------------------------------------------------------------------
 
+namespace {
+
+// The translator can propagate a sampler's half precision all the way to the position output.
+// Widen the generated types and their constructors together. Changing just the declaration leaves
+// an illegal half4 assignment. Never change a reflected uniform's storage or a user's identifiers.
+std::string fullPrecisionSource(std::string_view code)
+{
+    std::string result;
+    result.reserve(code.size());
+    constexpr std::string_view identifiers = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    size_t begin = 0;
+    for (auto pos = code.find("half"); pos != code.npos; pos = code.find("half", pos + 4))
+    {
+        if (pos && identifiers.find(code[pos - 1]) != identifiers.npos)
+            continue;
+        const auto end = code.find_first_not_of(identifiers, pos + 4);
+        const auto dimensions = code.substr(pos + 4, end - pos - 4);
+        const auto dimension = [](char c) { return c >= '2' && c <= '4'; };
+        if (!dimensions.empty() && !(dimensions.size() == 1 && dimension(dimensions[0]))
+            && !(dimensions.size() == 3 && dimension(dimensions[0]) && dimensions[1] == 'x' && dimension(dimensions[2])))
+            continue;
+        result.append(code.substr(begin, pos - begin));
+        result.append("float");
+        begin = pos + 4;
+    }
+    result.append(code.substr(begin));
+    return result;
+}
+
+} // namespace
+
 MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, const std::string& source)
 {
     const bool vertex = stage == ShaderStage::VERTEX;
@@ -899,6 +942,9 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
         _translator = glslopt_initialize(kGlslTargetMetal);
     // The translator defaults to desktop GLSL 1.10, which has no gl_PointCoord.
     std::string text = source;
+    // Vertex sampling has no screen-space derivatives. Select the base level explicitly.
+    if (vertex && source.find("#version") == std::string::npos && source.find("texture2D") != std::string::npos)
+        text.insert(0, "#define texture2D(s,uv) texture2DLod(s,uv,0.0)\n");
     if (!vertex)
     {
         const auto version = text.find("#version");
@@ -926,6 +972,7 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     int vectorSize = 0, matrixSize = 0, arraySize = 0, location = 0;
 
     const int uniformCount = glslopt_shader_get_uniform_count(translated);
+    bool hasNarrowUniform = false;
     shader.uniformBytes = static_cast<uint32_t>(glslopt_shader_get_uniform_total_size(translated));
     for (int i = 0; i < uniformCount; ++i)
     {
@@ -933,6 +980,7 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
         if (i + 1 < uniformCount)
             glslopt_shader_get_uniform_desc(translated, i + 1, &name, &type, &precision, &vectorSize, &matrixSize, &arraySize, &end);
         glslopt_shader_get_uniform_desc(translated, i, &name, &type, &precision, &vectorSize, &matrixSize, &arraySize, &location);
+        hasNarrowUniform |= type == kGlslTypeFloat && precision != kGlslPrecHigh;
         UniformInfo info;
         info.count = std::max(arraySize, 1);
         info.location = location; // the byte offset, which is what the main thread writes to
@@ -978,11 +1026,16 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     }
 
     NSError* problem = nil;
-    // The optimizer can infer half precision from the expression assigned to gl_Position.
-    // Metal requires the position output itself to be float4 regardless of the expression.
-    NSString* metal = [NSString stringWithUTF8String:glslopt_get_output(translated)];
-    if (vertex)
-        metal = [metal stringByReplacingOccurrencesOfString:@"half4 gl_Position [[position]]" withString:@"float4 gl_Position [[position]]"];
+    const char* generated = glslopt_get_output(translated);
+    std::string promoted;
+    const bool halfPosition = vertex && std::strstr(generated, "half4 gl_Position [[position]]");
+    const bool highpColor = !vertex && source.starts_with(CC_PRECISION_STATEMENT("highp"));
+    if (!hasNarrowUniform && (halfPosition || highpColor))
+    {
+        promoted = fullPrecisionSource(generated);
+        generated = promoted.c_str();
+    }
+    NSString* metal = [NSString stringWithUTF8String:generated];
     Owned<id<MTLLibrary>> library([_device.get() newLibraryWithSource:metal options:nil error:&problem]);
     glslopt_shader_delete(translated);
     if (library)
@@ -1183,7 +1236,7 @@ bool MTLExecutor::beginPass(const PassTarget& target, Texture* colorTexture, Tex
         const auto needsZeros = [](const Texture& texture) { return texture.clearBeforeUse || !texture.isFilled; };
         if (colorTexture)
         {
-            if (!(colorTexture->object.get().usage & MTLTextureUsageRenderTarget) && !expandTexture(*colorTexture, colorTexture->hasLevels, true))
+            if (!colorTexture->hasAttachmentStorage() && !expandTexture(*colorTexture, colorTexture->hasLevels, true))
                 return false;
             color = colorTexture->object.get();
             if (needsZeros(*colorTexture) && !clear.color)
@@ -1523,8 +1576,10 @@ void MTLExecutor::readTexture(Texture& texture, const ReadTextureCommand& comman
     if (!texture.object)
         return;
     clearIfNeeded(texture);
-    // OpenGL returns the last row first and "flip" turns that around. A Metal texture starts with the first row.
-    readPixels(texture.object.get(), MTLRegionMake2D(command.x, command.y, command.width, command.height), !command.flip, *command.result);
+    // Convert the rectangle as well as its row order. Flipping rows alone selects the wrong part of a larger target.
+    const bool target = texture.hasAttachmentStorage();
+    const auto y = target ? texture.height - command.y - command.height : command.y;
+    readPixels(texture.object.get(), MTLRegionMake2D(command.x, y, command.width, command.height), target != bool(command.flip), *command.result);
 }
 
 void MTLExecutor::captureScreen(const CaptureScreenCommand& command)

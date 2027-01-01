@@ -825,6 +825,24 @@ const std::vector<Rule>& rules()
              auto& update = p.fill(p.target, WHITE, 2, 2);
              update.wholeLevel = 0;
              return p.pixel() + " " + p.pixel(p.target, 0, 0); }},
+        {"TargetRows", "255,0,0,255 0,255,0,255 0,0,255,255", [](Probe& p) {
+             // Upload rows from the bottom and check both the subregion and the untouched row.
+             p.beginPass(p.target, &BLUE);
+             const uint8_t rows[] = {255, 0, 0, 255, 0, 255, 0, 255};
+             auto& update = p.upload(p.target, rows, sizeof(rows), 1, 2);
+             update.x = 2;
+             update.y = 1;
+             const auto first = p.pixel(p.target, 2, 1);
+             const auto second = p.pixel(p.target, 2, 2);
+             return first + " " + second + " " + p.pixel(p.target, 2, SIZE - 2); }},
+        {"ReadLowerLeftOfTarget", "255,0,0,255 0,0,255,255", [](Probe& p) {
+             // Test the origin independently of texture uploads.
+             p.beginPass(p.target, &BLUE);
+             auto& state = Probe::stateOf(p.drawRed());
+             state.scissorEnabled = 1;
+             state.scissorWidth = state.scissorHeight = 4;
+             const auto bottom = p.pixel(p.target, 1, 1);
+             return bottom + " " + p.pixel(p.target, 1, SIZE - 2); }},
         {"UploadWhileDrawnTo", "0,255,0,255 255,255,255,255 255,0,0,255", [](Probe& p) {
              p.beginPass(p.target, &BLUE);
              p.drawRed();
