@@ -97,6 +97,7 @@ struct MTLProgramResource : CommonProgram
 {
     id<MTLFunction> vertex = nil; ///< Belongs to the executor, like the next one.
     id<MTLFunction> fragment = nil;
+    uint32_t attributes = 0;
 };
 
 struct MTLTypes
@@ -176,6 +177,12 @@ private:
         auto operator<=>(const DepthStencilKey&) const = default;
     };
 
+    struct Pipeline
+    {
+        Owned<id<MTLRenderPipelineState>> state;
+        bool usesDefaultAttribute = false;
+    };
+
     /** What was set on the encoder, to leave out calls that change nothing. */
     struct Encoded
     {
@@ -184,8 +191,9 @@ private:
         const DrawState* state = nullptr;
         uint32_t stateTarget = 0; ///< The target it was set for.
         id<MTLBuffer> vertexBuffer = nil;
-        id<MTLTexture> textures[2][16] = {};
-        id<MTLSamplerState> samplers[2][16] = {};
+        bool hasDefaultAttribute = false;
+        id<MTLTexture> textures[2][MAX_TEXTURE_UNITS] = {};
+        id<MTLSamplerState> samplers[2][MAX_TEXTURE_UNITS] = {};
     };
 
     struct FreeBuffer
@@ -210,7 +218,7 @@ private:
     void releaseTexture(TextureHandle, Texture&) {} // Command buffers retain what they use.
     bool createProgram(Program& program, const ProgramSource& source, ProgramReflection& reflection);
     void releaseProgram(ProgramHandle handle, Program& program);
-    bool canBeTarget(const Texture& texture) const { return texture.object && texture.isRenderTarget(); }
+    bool canBeTarget(const Texture& texture) const { return texture.object && (texture.isRenderTarget() || texture.format != PixelFormat::A8); }
     bool beginPass(const PassTarget& target, Texture* color, Texture* depthStencil, const PassClear& clear);
     void clearInPass(const PassClear&) {} // Never asked for, see MTLTypes.
     void finishPass(PassEnd reason);
@@ -247,8 +255,8 @@ private:
 
     // ---- textures
 
-    Owned<id<MTLTexture>> newTexture(const Texture& texture, bool mipmapped);
-    void addMipmaps(Texture& texture);
+    Owned<id<MTLTexture>> newTexture(const Texture& texture, bool mipmapped, bool target);
+    bool expandTexture(Texture& texture, bool mipmapped, bool target);
     void markWritten(Texture& texture);
     void writeTexture(Texture& texture, const UploadTextureCommand& command, const void* data);
     void clearIfNeeded(Texture& texture);
@@ -258,7 +266,7 @@ private:
 
     bool acquireDrawable();
     ShaderStageResource& shaderFor(ShaderStage stage, const std::string& source);
-    id<MTLRenderPipelineState> pipelineFor(const ResolvedDraw& draw);
+    const Pipeline& pipelineFor(const ResolvedDraw& draw);
     id<MTLDepthStencilState> depthStencilFor(const ResolvedDraw& draw);
     /** False if nothing would be visible. */
     bool applyState(const ResolvedDraw& draw);
@@ -280,7 +288,7 @@ private:
     NSUInteger _uploadBytes = 0;
 
     std::unordered_map<std::string, ShaderStageResource> _shaders[2]; ///< By source.
-    std::unordered_map<PipelineKey, Owned<id<MTLRenderPipelineState>>, PipelineKeyHash> _pipelines;
+    std::unordered_map<PipelineKey, Pipeline, PipelineKeyHash> _pipelines;
     std::map<DepthStencilKey, Owned<id<MTLDepthStencilState>>> _depthStencilStates;
     std::unordered_map<uint32_t, Owned<id<MTLSamplerState>>> _samplers;
     std::multimap<NSUInteger, FreeBuffer> _freeBuffers; ///< By length.

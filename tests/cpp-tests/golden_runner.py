@@ -43,6 +43,8 @@ def run_shard(exe, out, shard, shards, args):
         lines = result.read_text(encoding="utf-8", errors="replace").splitlines() if result.exists() else []
         last = lines[-1] if lines else ""
         if process.returncode == 0:
+            if last != "end" and args.mode == "capture":
+                return crashes + [("incomplete", f"shard {shard} did not finish the capture")]
             return crashes
         if last == "end":
             return crashes + [("exit", f"after the last case, exit={process.returncode & 0xffffffff:#x}, see errors_{shard}.txt")]
@@ -54,7 +56,40 @@ def run_shard(exe, out, shard, shards, args):
         else:
             index = int(last.split()[1])
             crashes.append(("crash", f"{last} exit={process.returncode & 0xffffffff:#x}"))
+        if index < start:
+            return crashes + [("fatal", f"shard {shard} stopped before case {start}")]
         start = index + 1
+
+
+def validate_metal(exe, out, args):
+    """Isolate GPU faults: the OS may reject all later command buffers of a process after a hang."""
+    failed = False
+    for case in ("VertexShadersCanReadTextures", "PropertyProgressTimer", "MissingInputsHaveDefaults",
+                 "SpineColorsAreComputedExactly", "PointsHaveCoordinates", "RuleNothingWrong"):
+        directory = out / ("validation_" + case)
+        directory.mkdir(exist_ok=True)
+        result = directory / "result_0.txt"
+        if result.exists():
+            result.unlink()
+        probe = argparse.Namespace(**vars(args))
+        probe.filter = "Regression/" + case
+        probe.env = [*args.env, "MTL_DEBUG_LAYER=1"]
+        crashes = run_shard(exe, directory, 0, 1, probe)
+        lines = result.read_text(encoding="utf-8", errors="replace").splitlines() if result.exists() else []
+        errors = (directory / "errors_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+        messages = (directory / "log_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+        errors = [line for line in errors if "failed assertion" in line or "Validation Error" in line]
+        errors.extend(line for line in messages if "render error:" in line)
+        passed = [line for line in lines if line.startswith("pass ") and line.endswith(" " + probe.filter)]
+        ok = len(passed) == 1 and lines[-1] == "end" and not crashes and not errors
+        print(f"Metal validation {case}: {'passed' if ok else 'failed'}", flush=True)
+        if not ok:
+            failed = True
+            for kind, detail in crashes:
+                print(f"  {kind}: {detail}")
+            for line in errors[:3] + [line for line in lines if line.startswith("fail ")][:1]:
+                print("  " + line[:240])
+    return int(failed)
 
 
 def command_run(args):
@@ -72,6 +107,14 @@ def command_run(args):
     problems = collections.Counter(l.split("render error: ", 1)[1] for f in out.glob("log_*.txt") for l in f.read_text(encoding="utf-8", errors="replace").splitlines() if "render error: " in l)
     for text, times in problems.most_common(30):
         print(f"  render error {times}x: {text[:200]}")
+    if args.mode == "capture" and not any(line.startswith(("ok ", "pass ", "fail ")) for line in lines):
+        print("No captures or checks were recorded")
+        code = 1
+    if sys.platform == "darwin" and args.mode == "capture":
+        if any(text.startswith("the GPU could not finish a frame") for text in problems):
+            code = 1
+        if not args.filter:
+            code |= validate_metal(exe, out, args)
     return code
 
 

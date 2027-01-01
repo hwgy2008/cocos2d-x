@@ -266,14 +266,13 @@ public:
 
     /**
      * Sets whether consecutive sprites and texts are drawn with one draw call if they only differ in their texture. That costs the
-     * GPU slightly more per pixel, so it is only done where it saves several calls at once. Enabled by default.
+     * GPU slightly more per pixel, so it is only done where it saves several calls at once. Opt in on Metal.
      */
     void setMultiTextureBatchingEnabled(bool enabled) { _trianglesBatcher.setMultiTextureBatchingEnabled(enabled); }
     bool isMultiTextureBatchingEnabled() const { return _trianglesBatcher.isMultiTextureBatchingEnabled(); }
     /**
      * Sets whether sprites and texts that stand still for some frames stay on the GPU instead of being transformed and uploaded
-     * again in every frame. The picture is the same. Takes up to 8 MB. Enabled by default, except with Metal, where nobody has
-     * tried it yet.
+     * again in every frame. The picture is the same. Takes up to 8 MB. Opt in on Metal.
      */
     void setStillTrianglesKept(bool kept) { _trianglesBatcher.setStillTrianglesKept(kept); }
     bool areStillTrianglesKept() const { return _trianglesBatcher.areStillTrianglesKept(); }

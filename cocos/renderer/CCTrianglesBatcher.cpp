@@ -130,10 +130,8 @@ void TrianglesBatcher::init()
     CC_SAFE_RELEASE_NULL(_mergedProgram);
     CC_SAFE_RELEASE_NULL(_mergedVertexBuffer);
     auto device = backend::Device::getInstance();
-#ifndef CC_USE_METAL
     // Compiled now rather than when it is needed in the middle of a game.
     _mergedProgram = device->newProgram(positionTextureColorIndex_vert, positionTextureColorIndex_frag);
-#endif
     _vertexBuffer = device->newBuffer(Renderer::VBO_SIZE * sizeof(V3F_C4B_T2F), backend::BufferType::VERTEX, backend::BufferUsage::STREAM);
     _indexBuffer = device->newBuffer(Renderer::INDEX_VBO_SIZE * sizeof(unsigned short), backend::BufferType::INDEX, backend::BufferUsage::STREAM);
 }

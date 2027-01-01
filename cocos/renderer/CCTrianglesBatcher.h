@@ -161,8 +161,10 @@ private:
     bool _usesMergedProgram = false;
 
 #ifdef CC_USE_METAL
-    bool _keepsStill = false; // has not been run there yet
+    bool _multiTextureBatching = false;
+    bool _keepsStill = false;
 #else
+    bool _multiTextureBatching = true;
     bool _keepsStill = true;
 #endif
     std::vector<Segment> _segments; // what draw() draws
@@ -175,7 +177,6 @@ private:
     backend::Buffer* _indexBuffer = nullptr;
 
     // for batches with different textures that are drawn at once
-    bool _multiTextureBatching = true;
     backend::Program* _mergedProgram = nullptr;
     backend::ProgramState* _mergedProgramState = nullptr;
     backend::Buffer* _mergedVertexBuffer = nullptr;

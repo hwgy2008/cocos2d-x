@@ -4,4 +4,15 @@
 precision highp float;
 #endif
 uniform float u_middle;
-void main() { gl_FragColor = vec4(gl_PointCoord, step(u_middle, gl_FragCoord.y), 1.0); }
+#ifdef METAL
+uniform float u_targetHeight;
+#endif
+void main()
+{
+    float y = gl_FragCoord.y;
+#ifdef METAL
+    // Metal window coordinates start at the top, as do offscreen attachments.
+    y = u_targetHeight - y;
+#endif
+    gl_FragColor = vec4(gl_PointCoord, step(u_middle, y), 1.0);
+}

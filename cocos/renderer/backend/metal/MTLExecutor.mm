@@ -24,6 +24,7 @@
 #include "MTLExecutor.h"
 #include "MetalWindow.h"
 #include "NativeRenderContextMTL.h"
+#include "platform/CCPlatformConfig.h"
 #include "renderer/backend/DeviceInfo.h"
 
 #include "glsl_optimizer.h"
@@ -41,6 +42,7 @@ constexpr NSUInteger MAX_UPLOAD_BYTES = 32 * 1024 * 1024; ///< Uploads are hande
 constexpr uint64_t FREE_BUFFER_LIFETIME = 120; ///< Frames until unused memory is given back.
 constexpr NSUInteger VERTEX_BUFFER_INDEX = 0;
 constexpr NSUInteger UNIFORM_BUFFER_INDEX = 1;
+constexpr NSUInteger DEFAULT_ATTRIBUTE_INDEX = 2;
 
 // ---- translation of enumerations
 
@@ -378,6 +380,15 @@ struct MTLExecutor::GpuProgress
     std::mutex mutex;
     std::string error;
 
+    // Completion handlers and synchronous readbacks can publish the same serial in either order.
+    void complete(uint64_t serial)
+    {
+        auto previous = completed.load(std::memory_order_relaxed);
+        while (previous < serial && !completed.compare_exchange_weak(previous, serial, std::memory_order_release, std::memory_order_relaxed))
+        {
+        }
+    }
+
     ~GpuProgress() { dispatch_release(freeFrames); }
 };
 
@@ -433,7 +444,7 @@ void MTLExecutor::queryCaps()
     _caps.renderer = device.name.UTF8String;
     _caps.version = "Metal";
     _caps.maxVertexAttributes = 31;
-    _caps.maxTextureUnits = 16; // samplers per stage
+    _caps.maxTextureUnits = MAX_TEXTURE_UNITS;
     _caps.maxSamples = 4;
     auto feature = [this](FeatureType type) -> bool& { return _caps.features[static_cast<uint32_t>(type)]; };
     feature(FeatureType::PACKED_DEPTH_STENCIL) = true;
@@ -557,9 +568,10 @@ void MTLExecutor::commit()
       {
           std::lock_guard<std::mutex> lock(progress->mutex);
           const char* text = finished.error.localizedDescription.UTF8String;
-          progress->error = text ? text : "unknown reason";
+          if (progress->error.empty())
+              progress->error = "command buffer " + std::to_string(serial) + ": " + (text ? text : "unknown reason");
       }
-      progress->completed.store(serial, std::memory_order_release);
+      progress->complete(serial);
       dispatch_semaphore_signal(progress->freeFrames);
     }];
     [frame commit];
@@ -574,10 +586,7 @@ void MTLExecutor::commitAndWait()
         return;
     [_lastCommitted.get() waitUntilCompleted];
     // The handler that records this runs on another thread and may be later than the return from waiting.
-    auto completed = _progress->completed.load(std::memory_order_relaxed);
-    while (completed < _serial - 1 && !_progress->completed.compare_exchange_weak(completed, _serial - 1, std::memory_order_acq_rel))
-    {
-    }
+    _progress->complete(_serial - 1);
 }
 
 void MTLExecutor::finishBeforeSuspend()
@@ -665,7 +674,7 @@ bool MTLExecutor::updateBuffer(Buffer& buffer, const UpdateBufferCommand& comman
 
 // ---- textures --------------------------------------------------------------------------------------
 
-Owned<id<MTLTexture>> MTLExecutor::newTexture(const Texture& texture, bool mipmapped)
+Owned<id<MTLTexture>> MTLExecutor::newTexture(const Texture& texture, bool mipmapped, bool target)
 {
     const auto format = toPixelFormat(texture.format, _depthStencilFormat);
     if (format == MTLPixelFormatInvalid || !texture.width || !texture.height)
@@ -674,7 +683,7 @@ Owned<id<MTLTexture>> MTLExecutor::newTexture(const Texture& texture, bool mipma
                                            ? [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:format size:texture.width mipmapped:mipmapped]
                                            : [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:texture.width height:texture.height mipmapped:mipmapped];
     descriptor.usage = MTLTextureUsageShaderRead;
-    if (texture.isRenderTarget())
+    if (target)
     {
         descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         descriptor.storageMode = MTLStorageModePrivate;
@@ -706,37 +715,45 @@ void MTLExecutor::defineTexture(TextureHandle, Texture& texture, const CommonTex
     texture.hasLevels = texture.clearBeforeUse = false;
     texture.lastUse = texture.lastUpload = 0;
     texture.samplerState = samplerFor(texture.sampler, false);
-    texture.object = newTexture(texture, false);
+    texture.object = newTexture(texture, false, texture.isRenderTarget() || isDepthFormat(texture.format));
     if (!texture.object && texture.width && texture.height)
         errorOnce("a texture of " + std::to_string(texture.width) + "x" + std::to_string(texture.height) + " with format " + std::to_string(static_cast<int>(texture.format)) + " could not be created");
 }
 
-void MTLExecutor::addMipmaps(Texture& texture)
+bool MTLExecutor::expandTexture(Texture& texture, bool mipmapped, bool target)
 {
-    // Most textures never have smaller levels, which take a third more memory, so they are added on demand.
-    auto complete = newTexture(texture, true);
+    // Both usage and level count are immutable in Metal. Pay for the extra storage only on first use.
+    auto complete = newTexture(texture, mipmapped, target);
     if (!complete)
-        return;
-    if (texture.object)
+    {
+        errorOnce("cannot allocate the additional texture storage");
+        return false;
+    }
+    if (texture.object && texture.isFilled && !texture.clearBeforeUse)
     {
         id<MTLBlitCommandEncoder> blit = blitEncoder(texture.lastUse);
+        const auto levels = texture.object.get().mipmapLevelCount;
         for (NSUInteger slice = 0; slice < texture.faces(); ++slice)
         {
-            [blit copyFromTexture:texture.object.get()
-                      sourceSlice:slice
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(texture.width, texture.height, 1)
-                        toTexture:complete.get()
-                 destinationSlice:slice
-                 destinationLevel:0
-                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            for (NSUInteger level = 0; level < levels; ++level)
+            {
+                [blit copyFromTexture:texture.object.get()
+                          sourceSlice:slice
+                          sourceLevel:level
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(std::max(1u, texture.width >> level), std::max(1u, texture.height >> level), 1)
+                            toTexture:complete.get()
+                     destinationSlice:slice
+                     destinationLevel:level
+                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+            }
         }
+        markWritten(texture);
     }
     texture.object = std::move(complete);
-    markWritten(texture);
-    texture.hasLevels = true;
-    texture.samplerState = samplerFor(texture.sampler, true);
+    texture.hasLevels = mipmapped;
+    texture.samplerState = samplerFor(texture.sampler, mipmapped);
+    return true;
 }
 
 void MTLExecutor::markWritten(Texture& texture)
@@ -753,7 +770,7 @@ void MTLExecutor::writeTexture(Texture& texture, const UploadTextureCommand& com
     const NSUInteger imageBytes = layout.rowBytes ? layout.rowBytes * layout.rows : command.size;
     id<MTLTexture> object = texture.object.get();
 
-    if (!isInUse(std::max(texture.lastUse, texture.lastUpload)) && !texture.isRenderTarget())
+    if (!isInUse(std::max(texture.lastUse, texture.lastUpload)) && object.storageMode != MTLStorageModePrivate)
     {
         // The GPU does not read it, so the CPU can write it directly.
         std::vector<uint8_t> zeros;
@@ -793,14 +810,16 @@ void MTLExecutor::uploadTexture(Texture& texture, const UploadTextureCommand& co
     // Without any size all of the content follows. There is nothing to do, the texture has its memory already.
     if (!texture.object || (!command.data && !command.size))
         return;
-    if (!command.data && texture.isRenderTarget())
+    if (command.data && isDepthFormat(texture.format))
+        return errorOnce("a texture for depth cannot be filled by the game");
+    if (!command.data && (texture.object.get().usage & MTLTextureUsageRenderTarget))
     {
         texture.clearBeforeUse = true;
         return;
     }
 
-    if (command.level > 0 && !texture.hasLevels)
-        addMipmaps(texture);
+    if (command.level > 0 && !texture.hasLevels && !expandTexture(texture, true, texture.object.get().usage & MTLTextureUsageRenderTarget))
+        return;
     const void* data = command.data;
     std::vector<uint8_t> expanded;
     if (data && texture.format == PixelFormat::RGB888)
@@ -817,7 +836,7 @@ void MTLExecutor::uploadTexture(Texture& texture, const UploadTextureCommand& co
         }
         data = expanded.data();
     }
-    if (texture.isRenderTarget() && !command.wholeLevel)
+    if (!command.wholeLevel)
         clearIfNeeded(texture); // the part that is not written must be defined
     texture.clearBeforeUse = false;
     writeTexture(texture, command, data);
@@ -830,8 +849,8 @@ void MTLExecutor::generateMipmaps(Texture& texture)
 {
     if (!texture.object || !canGenerateMipmaps(texture.format) || (texture.width == 1 && texture.height == 1))
         return;
-    if (!texture.hasLevels)
-        addMipmaps(texture);
+    if (!texture.hasLevels && !expandTexture(texture, true, texture.object.get().usage & MTLTextureUsageRenderTarget))
+        return;
     [blitEncoder(texture.lastUse) generateMipmapsForTexture:texture.object.get()];
     markWritten(texture);
 }
@@ -878,7 +897,20 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
 
     if (!_translator)
         _translator = glslopt_initialize(kGlslTargetMetal);
-    const auto text = vertex ? source : "#define METAL\n" + source;
+    // The translator defaults to desktop GLSL 1.10, which has no gl_PointCoord.
+    std::string text = source;
+    if (!vertex)
+    {
+        const auto version = text.find("#version");
+        if (version != std::string::npos && text.find_first_not_of(" \r\t\n") == version)
+        {
+            const auto end = text.find('\n', version);
+            if (end != std::string::npos)
+                text.insert(end + 1, "#define METAL\n");
+        }
+        else
+            text.insert(0, text.find("gl_PointCoord") == std::string::npos ? "#define METAL\n" : "#version 120\n#define METAL\n");
+    }
     auto translated = glslopt_optimize(_translator, vertex ? kGlslOptShaderVertex : kGlslOptShaderFragment, text.c_str(), 0);
     if (!translated || !glslopt_get_status(translated))
     {
@@ -910,7 +942,7 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
         info.type = static_cast<unsigned int>(type);
         info.isMatrix = matrixSize > 1;
         info.needConvert = vectorSize == 3; // a float3 takes the space of a float4
-        info.componentSize = 4;
+        info.componentSize = type == kGlslTypeBool ? 1 : 4;
         shader.uniforms.emplace_back(name, info);
     }
     // After the uniforms: both start at 0, and a location has to find the uniform first.
@@ -918,12 +950,19 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     for (int i = 0; i < textureCount; ++i)
     {
         glslopt_shader_get_texture_desc(translated, i, &name, &type, &precision, &vectorSize, &matrixSize, &arraySize, &location);
+        const auto count = static_cast<uint32_t>(std::max(arraySize, 1));
+        if (location < 0 || count > MAX_TEXTURE_UNITS || static_cast<uint32_t>(location) > MAX_TEXTURE_UNITS - count)
+        {
+            shader.log = "invalid Metal texture binding for " + std::string(name) + " at " + std::to_string(location);
+            glslopt_shader_delete(translated);
+            return shader;
+        }
         UniformInfo info;
         info.count = std::max(arraySize, 1);
         info.location = location;
         info.isArray = arraySize > 0;
         shader.uniforms.emplace_back(name, info);
-        shader.samplers.push_back({location, static_cast<uint32_t>(info.count), type == kGlslTypeTexCube});
+        shader.samplers.push_back({location, count, type == kGlslTypeTexCube});
     }
     if (vertex)
     {
@@ -939,7 +978,12 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     }
 
     NSError* problem = nil;
-    Owned<id<MTLLibrary>> library([_device.get() newLibraryWithSource:[NSString stringWithUTF8String:glslopt_get_output(translated)] options:nil error:&problem]);
+    // The optimizer can infer half precision from the expression assigned to gl_Position.
+    // Metal requires the position output itself to be float4 regardless of the expression.
+    NSString* metal = [NSString stringWithUTF8String:glslopt_get_output(translated)];
+    if (vertex)
+        metal = [metal stringByReplacingOccurrencesOfString:@"half4 gl_Position [[position]]" withString:@"float4 gl_Position [[position]]"];
+    Owned<id<MTLLibrary>> library([_device.get() newLibraryWithSource:metal options:nil error:&problem]);
     glslopt_shader_delete(translated);
     if (library)
         shader.function = Owned<id<MTLFunction>>([library.get() newFunctionWithName:vertex ? @"xlatMtlMain1" : @"xlatMtlMain2"]);
@@ -964,6 +1008,17 @@ bool MTLExecutor::createProgram(Program& program, const ProgramSource& source, P
         (stage == ShaderStage::VERTEX ? program.vertex : program.fragment) = shader.function.get();
         for (const auto& sampler : shader.samplers)
             program.addSampler(stage, sampler.location, sampler.count, sampler.isCube);
+    }
+    for (const auto& attribute : reflection.attributes)
+    {
+        if (attribute.location < 0)
+            continue;
+        if (static_cast<uint32_t>(attribute.location) >= MAX_VERTEX_ATTRIBUTES)
+        {
+            error("vertex attribute outside the supported layout: " + attribute.attributeName);
+            return false;
+        }
+        program.attributes |= 1u << attribute.location;
     }
     return program.vertex && program.fragment;
 }
@@ -992,7 +1047,7 @@ void MTLExecutor::releaseProgram(ProgramHandle handle, Program&)
     _encoded.pipeline = nil;
 }
 
-id<MTLRenderPipelineState> MTLExecutor::pipelineFor(const ResolvedDraw& draw)
+const MTLExecutor::Pipeline& MTLExecutor::pipelineFor(const ResolvedDraw& draw)
 {
     const auto& command = draw.command;
     const auto& state = *command.state;
@@ -1016,7 +1071,7 @@ id<MTLRenderPipelineState> MTLExecutor::pipelineFor(const ResolvedDraw& draw)
 
     auto [entry, isNew] = _pipelines.try_emplace(key);
     if (!isNew)
-        return entry->second.get(); // nil if it failed before; that was reported then
+        return entry->second; // A failed pipeline was already reported.
 
     MTLRenderPipelineDescriptor* descriptor = [[[MTLRenderPipelineDescriptor alloc] init] autorelease];
     descriptor.vertexFunction = draw.program.vertex;
@@ -1024,15 +1079,33 @@ id<MTLRenderPipelineState> MTLExecutor::pipelineFor(const ResolvedDraw& draw)
     if (command.layout && command.layout->stride)
     {
         MTLVertexDescriptor* vertices = [MTLVertexDescriptor vertexDescriptor];
+        auto missing = draw.program.attributes;
         for (uint32_t i = 0; i < command.layout->attributeCount; ++i)
         {
             const auto& attribute = command.layout->attributes[i];
+            missing &= ~(1u << attribute.index);
             vertices.attributes[attribute.index].format = toVertexFormat(attribute.format, attribute.normalized != 0);
             vertices.attributes[attribute.index].offset = attribute.offset;
             vertices.attributes[attribute.index].bufferIndex = VERTEX_BUFFER_INDEX;
         }
         vertices.layouts[VERTEX_BUFFER_INDEX].stride = command.layout->stride;
         vertices.layouts[VERTEX_BUFFER_INDEX].stepFunction = command.layout->stepMode == VertexStepMode::VERTEX ? MTLVertexStepFunctionPerVertex : MTLVertexStepFunctionPerInstance;
+        if (missing)
+        {
+            // Missing inputs have the same constant value for every vertex and instance.
+            entry->second.usesDefaultAttribute = true;
+            auto layout = vertices.layouts[DEFAULT_ATTRIBUTE_INDEX];
+            layout.stride = sizeof(float) * 4;
+            layout.stepFunction = MTLVertexStepFunctionConstant;
+            layout.stepRate = 0;
+            for (unsigned int i = 0; missing; ++i, missing >>= 1)
+            {
+                if (!(missing & 1))
+                    continue;
+                vertices.attributes[i].format = MTLVertexFormatFloat4;
+                vertices.attributes[i].bufferIndex = DEFAULT_ATTRIBUTE_INDEX;
+            }
+        }
         descriptor.vertexDescriptor = vertices;
     }
     if (key.color != MTLPixelFormatInvalid)
@@ -1055,10 +1128,10 @@ id<MTLRenderPipelineState> MTLExecutor::pipelineFor(const ResolvedDraw& draw)
     descriptor.stencilAttachmentPixelFormat = key.stencil;
 
     NSError* problem = nil;
-    entry->second = Owned<id<MTLRenderPipelineState>>([_device.get() newRenderPipelineStateWithDescriptor:descriptor error:&problem]);
-    if (!entry->second)
+    entry->second.state = Owned<id<MTLRenderPipelineState>>([_device.get() newRenderPipelineStateWithDescriptor:descriptor error:&problem]);
+    if (!entry->second.state)
         error("cannot create a pipeline: " + std::string(problem ? problem.localizedDescription.UTF8String : "unknown reason"));
-    return entry->second.get();
+    return entry->second;
 }
 
 // ---- passes ----------------------------------------------------------------------------------------
@@ -1110,6 +1183,8 @@ bool MTLExecutor::beginPass(const PassTarget& target, Texture* colorTexture, Tex
         const auto needsZeros = [](const Texture& texture) { return texture.clearBeforeUse || !texture.isFilled; };
         if (colorTexture)
         {
+            if (!(colorTexture->object.get().usage & MTLTextureUsageRenderTarget) && !expandTexture(*colorTexture, colorTexture->hasLevels, true))
+                return false;
             color = colorTexture->object.get();
             if (needsZeros(*colorTexture) && !clear.color)
             {
@@ -1307,7 +1382,7 @@ MTLExecutor::Texture& MTLExecutor::placeholder(bool isCube)
         texture.type = isCube ? TextureType::TEXTURE_CUBE : TextureType::TEXTURE_2D;
         texture.format = PixelFormat::RGBA8888;
         texture.width = texture.height = 1;
-        texture.object = newTexture(texture, false);
+        texture.object = newTexture(texture, false, false);
         texture.samplerState = samplerFor(texture.sampler, false);
         const uint8_t black[] = {0, 0, 0, 255};
         for (uint32_t face = 0; face < texture.faces(); ++face)
@@ -1326,8 +1401,6 @@ void MTLExecutor::setTextures(const ResolvedDraw& draw)
         for (uint32_t i = 0; i < entry.count; ++i)
         {
             const auto index = static_cast<uint32_t>(entry.location) + i;
-            if (index >= std::size(_encoded.textures[stage]))
-                continue;
             const auto& texture = *draw.images[entry.first + i].texture;
             id<MTLTexture> object = texture.object.get();
             id<MTLSamplerState> sampler = texture.samplerState;
@@ -1356,7 +1429,8 @@ void MTLExecutor::draw(const ResolvedDraw& draw)
     const auto& command = draw.command;
     if (!applyState(draw))
         return;
-    id<MTLRenderPipelineState> pipeline = pipelineFor(draw);
+    const auto& description = pipelineFor(draw);
+    id<MTLRenderPipelineState> pipeline = description.state.get();
     if (!pipeline)
         return;
 
@@ -1365,6 +1439,12 @@ void MTLExecutor::draw(const ResolvedDraw& draw)
     {
         _encoded.pipeline = pipeline;
         [encoder setRenderPipelineState:pipeline];
+    }
+    if (description.usesDefaultAttribute && !_encoded.hasDefaultAttribute)
+    {
+        constexpr float value[] = {0, 0, 0, 1};
+        [encoder setVertexBytes:value length:sizeof(value) atIndex:DEFAULT_ATTRIBUTE_INDEX];
+        _encoded.hasDefaultAttribute = true;
     }
     if (_encoded.vertexBuffer != draw.vertexBuffer.object.get())
     {
@@ -1418,6 +1498,9 @@ bool MTLExecutor::readPixels(id<MTLTexture> texture, const MTLRegion& region, bo
                    destinationBytesPerRow:rowBytes
                  destinationBytesPerImage:rowBytes * height];
     commitAndWait();
+
+    if (!_lastCommitted || _lastCommitted.get().status != MTLCommandBufferStatusCompleted)
+        return false; // Failed copies leave the readback buffer uninitialized or containing an earlier frame.
 
     const auto source = static_cast<const unsigned char*>(buffer.get().contents);
     for (NSUInteger row = 0; row < height; ++row)

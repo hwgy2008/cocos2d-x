@@ -67,6 +67,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <random>
 #include <set>
@@ -108,7 +110,14 @@ struct Picture
 Picture takePicture()
 {
     Picture picture;
-    GoldenRunner::captureFrame(picture.pixels, picture.width, picture.height);
+    if (!GoldenRunner::captureFrame(picture.pixels, picture.width, picture.height))
+    {
+        // Never compare two failed readbacks as equal or index an empty picture.
+        // The runner records this case as failed and continues in a fresh process.
+        std::fputs("Regression: the frame could not be read back\n", stderr);
+        std::fflush(nullptr);
+        std::_Exit(EXIT_FAILURE);
+    }
     return picture;
 }
 
@@ -2904,10 +2913,8 @@ std::string textIsDrawnWithImages()
         const auto difference = compareMerging([&] { return create(seed); }, draws);
         if (!difference.empty())
             return "seed " + std::to_string(seed) + ": " + difference;
-#ifndef CC_USE_METAL
         if (draws[1] >= draws[0])
             return "seed " + std::to_string(seed) + ": " + std::to_string(draws[1]) + " draws instead of " + std::to_string(draws[0]);
-#endif
     }
     return "";
 }
@@ -3050,10 +3057,8 @@ std::string drawCallsAreSaved()
         const auto separate = static_cast<ssize_t>(arrangement.first.size());
         if (draws[0] != separate)
             return name + std::to_string(draws[0]) + " draws instead of " + std::to_string(separate) + " without merging";
-#ifndef CC_USE_METAL
         if (draws[1] != arrangement.second)
             return name + std::to_string(draws[1]) + " draws instead of " + std::to_string(arrangement.second);
-#endif
         const auto difference = compare(pictures[1], pictures[0], "drawCallsAreSaved", 1 + toleranceOfMerging());
         if (!difference.empty())
             return name + difference;
@@ -3409,10 +3414,8 @@ std::string differentTexturesAreDrawnTogether()
         const auto difference = compareMerging([seed] { return mixedSprites(seed, false); }, draws);
         if (!difference.empty())
             return "seed " + std::to_string(seed) + ": " + difference;
-#ifndef CC_USE_METAL
         if (draws[1] * 10 > draws[0] * 7)
             return "seed " + std::to_string(seed) + ": " + std::to_string(draws[1]) + " draws instead of " + std::to_string(draws[0]);
-#endif
     }
     // Some of them do not smooth their texels any more.
     show(nullptr);
@@ -3934,6 +3937,9 @@ std::string pointsHaveCoordinates()
     };
 
     auto point = createPoint(center().y * scale + view->getViewPortRect().origin.y);
+#ifdef CC_USE_METAL
+    point->set("u_targetHeight", view->getFrameSize().height);
+#endif
     point->setPosition(center());
     show(point);
     auto problem = check("window");
@@ -3944,6 +3950,9 @@ std::string pointsHaveCoordinates()
     auto target = RenderTexture::create(static_cast<int>(100 / scale), static_cast<int>(100 / scale), backend::PixelFormat::RGBA8888);
     const auto pixels = target->getSprite()->getTexture()->getContentSizeInPixels();
     const RefPtr<CustomShape> inside = createPoint(pixels.height / 2);
+#ifdef CC_USE_METAL
+    inside->set("u_targetHeight", pixels.height);
+#endif
     inside->set("u_pointSize", SIZE * pixels.height / 100);
     inside->setPosition(target->getSprite()->getContentSize() / 2);
     target->setPosition(center());

@@ -28,6 +28,7 @@
 #include "renderer/backend/Device.h"
 #include "renderer/backend/thread/FrameScheduler.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -58,27 +59,55 @@ public:
         ProgramHandle handle;
         ProgramSource source;
         ProgramReflection reflection;
-        std::vector<float> uniforms;
+        std::vector<std::byte> vertex, fragment;
+        std::string problem;
 
         int location(const char* name) const
         {
-            for (const auto& [key, info] : reflection.vertexUniforms)
+            const auto& samplers = reflection.separateStages ? reflection.fragmentUniforms : reflection.vertexUniforms;
+            for (const auto& [key, info] : samplers)
                 if (key == name)
                     return info.location;
             return -1;
         }
+
+        // Construct the two payloads independently of ProgramState. A shared layout uses only the vertex block.
+        void write(const char* name, const void* data, size_t size)
+        {
+            const auto put = [&](const auto& uniforms, auto& bytes) {
+                for (const auto& [key, info] : uniforms)
+                {
+                    if (key != name)
+                        continue;
+                    const auto offset = info.bufferOffset;
+                    if (offset > bytes.size() || size > bytes.size() - offset || size > info.size)
+                    {
+                        problem = std::string("uniform exceeds its reflected range: ") + name;
+                        return;
+                    }
+                    std::memcpy(bytes.data() + offset, data, size);
+                }
+            };
+            put(reflection.vertexUniforms, vertex);
+            put(reflection.fragmentUniforms, fragment);
+        }
+
         void set(const char* name, const std::array<float, 4>& value)
         {
-            for (const auto& [key, info] : reflection.vertexUniforms)
-                if (key == name)
-                    std::memcpy(reinterpret_cast<char*>(uniforms.data()) + info.bufferOffset, value.data(), sizeof(value));
+            write(name, value.data(), sizeof(value));
         }
-        /** Booleans are set as integers. */
-        void setIntegers(const char* name, const std::vector<int>& values)
+        void setBooleans(const char* name, const std::vector<int>& values)
         {
-            for (const auto& [key, info] : reflection.vertexUniforms)
-                if (key == name)
-                    std::memcpy(reinterpret_cast<char*>(uniforms.data()) + info.bufferOffset, values.data(), values.size() * sizeof(int));
+            const auto& uniforms = reflection.separateStages ? reflection.fragmentUniforms : reflection.vertexUniforms;
+            const auto field = std::find_if(uniforms.begin(), uniforms.end(), [&](const auto& item) { return item.first == name; });
+            if (field != uniforms.end() && field->second.componentSize == 1)
+            {
+                // Metal stores each bool in one byte. Padding in the zero-initialized block stays zero.
+                const std::vector<uint8_t> packed(values.begin(), values.end());
+                write(name, packed.data(), packed.size());
+            }
+            else
+                write(name, values.data(), values.size() * sizeof(int));
         }
     };
 
@@ -86,7 +115,9 @@ public:
     : _packet(_pool, _uploadBytes)
     , executor(createRenderExecutor(_reports))
     {
-        const float vertices[] = {-1, -1, 0, 1, 0, 0, 3, -1, 0, 1, 2, 0, -1, 3, 0, 1, 0, 2}; // One triangle that covers everything.
+        // Raw clip coordinates bypass the engine projection. Put the triangle halfway through the depth range.
+        const float z = Renderer::getActiveRenderBackend() == RenderBackend::METAL ? 0.5f : 0.0f;
+        const float vertices[] = {-1, -1, z, 1, 0, 0, 3, -1, z, 1, 2, 0, -1, 3, z, 1, 0, 2};
         const uint16_t indices[] = {0, 1, 2, 0};
         layout.id = 1;
         layout.stride = 6 * sizeof(float);
@@ -225,7 +256,8 @@ public:
         run();
         if (!program.reflection.linked)
             _broken = fragment + " was not created";
-        program.uniforms.resize(program.reflection.vertexUniformBytes / sizeof(float) + 4);
+        program.vertex.resize(program.reflection.vertexUniformBytes);
+        program.fragment.resize(program.reflection.fragmentUniformBytes);
         program.set("u_color", {1, 1, 1, 1});
     }
 
@@ -264,14 +296,17 @@ public:
             ++count;
         }
         const auto& state = newState();
-        const auto uniforms = _packet.copyData(program.uniforms.data(), program.reflection.vertexUniformBytes);
+        const auto vertex = _packet.copyData(program.vertex.data(), program.vertex.size());
+        const auto fragment = _packet.copyData(program.fragment.data(), program.fragment.size());
         auto& command = push<DrawCommand>();
         command.program = program.handle;
         command.vertexBuffer = vertexBuffer;
         command.layout = &layout;
         command.state = &state;
-        command.vertexUniforms = uniforms;
+        command.vertexUniforms = vertex;
+        command.fragmentUniforms = fragment;
         command.vertexUniformBytes = program.reflection.vertexUniformBytes;
+        command.fragmentUniformBytes = program.reflection.fragmentUniformBytes;
         command.textures = bindings;
         command.textureCount = count;
         command.primitive = PrimitiveType::TRIANGLE;
@@ -320,6 +355,9 @@ public:
     }
     std::vector<std::string> takeErrors()
     {
+        for (const auto program : {&plain, &two, &cube, &noInput, &booleans})
+            if (!program->problem.empty())
+                _errors.push_back(program->problem);
         if (!_broken.empty())
             _errors.push_back(_broken);
         return std::exchange(_errors, {});
@@ -398,8 +436,8 @@ const std::vector<Rule>& rules()
     static const std::vector<Rule> list = {
         {"NothingWrong", "255,0,0,255", [](Probe& p) { return drawInto(p, [&] { p.drawRed(); }); }},
         {"BooleanUniforms", "255,0,255,255", [](Probe& p) { return drawInto(p, [&] {
-            p.booleans.setIntegers("u_first", {1});
-            p.booleans.setIntegers("u_rest", {0, 1, 1});
+            p.booleans.setBooleans("u_first", {1});
+            p.booleans.setBooleans("u_rest", {0, 1, 1});
             p.draw(p.booleans, {});
         }); }},
 
@@ -599,7 +637,10 @@ const std::vector<Rule>& rules()
         {"NoViewport", "0,0,255,255", [](Probe& p) { return drawInto(p, [&] {
              auto& state = Probe::stateOf(p.drawRed());
              state.viewportWidth = 0; }); }},
-        {"WrongUniformSize", "0,0,255,255 | uniform data does not match the program", [](Probe& p) { return drawInto(p, [&] { p.drawRed().vertexUniformBytes -= 4; }); }},
+        {"WrongUniformSize", "0,0,255,255 | uniform data does not match the program", [](Probe& p) { return drawInto(p, [&] {
+             auto& draw = p.drawRed();
+             auto& size = draw.fragmentUniformBytes ? draw.fragmentUniformBytes : draw.vertexUniformBytes;
+             size -= 4; }); }},
         {"NoLayoutButAttributes", "0,0,255,255 | draw without a vertex layout, but its program needs vertices", [](Probe& p) { return drawInto(p, [&] { p.drawRed().layout = nullptr; }); }},
         {"NoLayoutNoAttributes", "255,0,0,255", [](Probe& p) { return drawInto(p, [&] {
              p.noInput.set("u_color", {1, 0, 0, 1});
@@ -873,7 +914,7 @@ std::string runRule(const Rule& rule)
         scheduler.executor().forgetState();
     });
     std::string expected = rule.expected;
-    if (Renderer::getActiveRenderBackend() != RenderBackend::VULKAN)
+    if (Renderer::getActiveRenderBackend() == RenderBackend::OPENGL)
     {
         // What OpenGL draws then depends on the driver.
         if (strcmp(rule.name, "ReadsItsTarget") == 0)
