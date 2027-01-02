@@ -71,12 +71,20 @@ def check_native_sampling(exe):
         arch = subprocess.check_output(["xcrun", "lipo", "-archs", str(exe)], stderr=subprocess.PIPE,
                                        text=True, timeout=CASE_TIMEOUT).split()
         target = ["-arch", arch[0]] if len(arch) == 1 else []
+        optimizer = pathlib.Path("../../../external/glsl-optimizer")
+        libraries = [str(optimizer / "prebuilt" / "mac" / name) for name in
+                     ("libglsl_optimizer.a", "libglcpp-library.a", "libmesa.a")]
         subprocess.run(["xcrun", "clang++", *target, "-std=c++17", "-fobjc-arc", "-framework", "Foundation",
-                        "-framework", "Metal", source.name, "-o", str(binary)], cwd=source.parent, check=True, timeout=CASE_TIMEOUT)
-        for options in itertools.product(("float", "half"), ("nearest", "linear"), ("vertex", "paired")):
+                        "-framework", "Metal", "-I", str(optimizer / "include"), source.name, *libraries, "-o", str(binary)],
+                       cwd=source.parent, check=True, timeout=CASE_TIMEOUT)
+        native = itertools.product(("float", "half"), ("nearest", "linear"), ("vertex", "paired"))
+        layouts = itertools.product(("attributes", "translated"), ("xy", "xyzw"), ("direct", "indexed"))
+        stages = ((stage, "xy", "indexed") for stage in ("translated-vertex", "translated-fragment"))
+        for options in itertools.chain(native, layouts, stages):
             print("Metal control:", *options, flush=True)
             try:
-                result = subprocess.run([str(binary), *options], env=dict(os.environ, MTL_DEBUG_LAYER="1"), timeout=CASE_TIMEOUT)
+                result = subprocess.run([str(binary), *options], cwd=source.parent, env=dict(os.environ, MTL_DEBUG_LAYER="1"),
+                                        timeout=CASE_TIMEOUT)
                 print("  exit", result.returncode, flush=True)
             except subprocess.TimeoutExpired:
                 print("  native draw timed out", flush=True)
@@ -96,7 +104,8 @@ def validate_metal(exe, out, args):
         if result.exists():
             result.unlink()
         probe = argparse.Namespace(**vars(args))
-        probe.filter = "Regression/" + case
+        name = "Regression/" + case
+        probe.filter = "=" + name
         probe.env = [*args.env, "MTL_DEBUG_LAYER=1"]
         check_shader = case.startswith("Vertex") or case == "SpineColorsAreComputedExactly"
         if check_shader:
@@ -113,7 +122,10 @@ def validate_metal(exe, out, args):
         if check_shader and not any("Metal GPU Validation Enabled" in line for line in diagnostics):
             errors.append("Metal shader validation was not confirmed")
         errors.extend(line for line in messages if "render error:" in line and line not in errors)
-        passed = [line for line in lines if line.startswith("pass ") and line.endswith(" " + probe.filter)]
+        started = [line.split(" ", 2)[-1] for line in lines if line.startswith("begin ")]
+        if started != [name]:
+            errors.append(f"expected only {name}, started {started}")
+        passed = [line for line in lines if line.startswith("pass ") and line.endswith(" " + name)]
         ok = len(passed) == 1 and lines[-1] == "end" and not crashes and not errors
         print(f"Metal validation {case}: {'passed' if ok else 'failed'}", flush=True)
         if not ok:

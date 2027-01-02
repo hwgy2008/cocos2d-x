@@ -2835,12 +2835,12 @@ int toleranceOfMerging()
  * Draws nodes with and without merging different textures and compares. That happens in a texture: in a window the shader
  * may also do part of the blending, which rounds once more. textIsBlendedExactly() is about that.
  */
-std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws)[2])
+std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws)[2], const std::string& name = {})
 {
     auto renderer = Director::getInstance()->getRenderer();
     const int tolerance = toleranceOfMerging();
     const auto size = Director::getInstance()->getVisibleSize();
-    std::vector<unsigned char> pixels[2];
+    Picture pictures[2];
     show(nullptr);
     for (int together = 0; together < 2; ++together)
     {
@@ -2853,36 +2853,57 @@ std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws
         target->end();
         draws[together] = renderer->getDrawnBatches() - before;
         target->newImage([&](Image* image) {
-            pixels[together] = bytesOf(image);
+            if (image)
+            {
+                auto& picture = pictures[together];
+                picture.width = image->getWidth();
+                picture.height = image->getHeight();
+                picture.pixels = bytesOf(image);
+            }
             CC_SAFE_RELEASE(image);
         });
         GoldenRunner::runFrames(1);
     }
     renderer->setMultiTextureBatchingEnabled(true);
-    if (pixels[0].empty() || pixels[0].size() != pixels[1].size() || std::all_of(pixels[0].begin() + 4, pixels[0].end(), [&](unsigned char value) { return value == pixels[0][0]; }))
+    const auto& separate = pictures[0].pixels;
+    const auto& merged = pictures[1].pixels;
+    if (pictures[0].width != pictures[1].width || pictures[0].height != pictures[1].height)
+        return "different target sizes";
+    if (separate.empty() || separate.size() != merged.size() || separate.size() != size_t(pictures[0].width) * pictures[0].height * 4)
+        return "incomplete RGBA readback";
+    if (std::equal(separate.begin() + 4, separate.end(), separate.begin()))
         return "nothing was drawn";
     int different = 0, most = 0;
-    for (size_t i = 0; i < pixels[0].size(); ++i)
+    for (size_t i = 0; i < separate.size(); ++i)
     {
-        most = std::max(most, std::abs(pixels[0][i] - pixels[1][i]));
-        different += i % 4 == 0 && memcmp(&pixels[0][i], &pixels[1][i], 4) != 0;
+        most = std::max(most, std::abs(separate[i] - merged[i]));
+        different += i % 4 == 0 && memcmp(&separate[i], &merged[i], 4) != 0;
     }
     if (most <= tolerance)
         return "";
-    const auto first = std::mismatch(pixels[0].begin(), pixels[0].end(), pixels[1].begin()).first - pixels[0].begin();
+    if (!name.empty())
+    {
+        savePicture(pictures[0], name + "_separate");
+        savePicture(pictures[1], name + "_merged");
+    }
+    const auto first = std::mismatch(separate.begin(), separate.end(), merged.begin()).first - separate.begin();
     return std::to_string(different) + " pixels differ by up to " + std::to_string(most)
         + ", first difference at pixel " + std::to_string(first / 4) + " channel " + "RGBA"[first % 4]
-        + ": separate " + std::to_string(pixels[0][first]) + ", merged " + std::to_string(pixels[1][first]);
+        + ": separate " + std::to_string(separate[first]) + ", merged " + std::to_string(merged[first]);
 }
 
 // Compare each glyph operation independently. An extra layer of text or a sprite can hide a wrong pixel.
 std::string glyphsMergeExactly()
 {
     std::string problems;
-    for (const auto effect : {LabelEffect::NORMAL, LabelEffect::OUTLINE, LabelEffect::SHADOW})
+    // A displaced shadow uses the same shader without overlapping the glyphs.
+    enum class Style { PLAIN, OUTLINE, SHADOW, DETACHED };
+    for (const auto style : {Style::PLAIN, Style::OUTLINE, Style::SHADOW, Style::DETACHED})
     {
+        const char* kind = style == Style::PLAIN ? "plain" : style == Style::OUTLINE ? "outline" : style == Style::SHADOW ? "shadow" : "detached";
         for (const auto color : {Color4B::WHITE, Color4B(40, 200, 90, 128)})
         {
+            const auto name = std::string(kind) + (color == Color4B::WHITE ? "_white" : "_tinted");
             ssize_t draws[2] = {};
             const auto difference = compareMerging([&] {
                 auto root = Node::create();
@@ -2892,16 +2913,14 @@ std::string glyphsMergeExactly()
                     label->setAnchorPoint(Vec2::ZERO);
                     label->setPosition(10.0f, 10.0f + i * 50);
                     label->setTextColor(color);
-                    if (effect == LabelEffect::OUTLINE)
+                    if (style == Style::OUTLINE)
                         label->enableOutline(Color4B::RED, 2);
-                    if (effect == LabelEffect::SHADOW)
-                        label->enableShadow(Color4B::BLACK, Size(2, -2));
+                    if (style == Style::SHADOW || style == Style::DETACHED)
+                        label->enableShadow(Color4B::BLACK, Size(style == Style::SHADOW ? 2 : 150, -2));
                     root->addChild(label);
                 }
                 return root;
-            }, draws);
-            const char* kind = effect == LabelEffect::NORMAL ? "plain" : effect == LabelEffect::OUTLINE ? "outline" : "shadow";
-            const auto name = std::string(kind) + (color == Color4B::WHITE ? " white" : " tinted");
+            }, draws, name);
             if (!difference.empty())
                 problems += name + ": " + difference + "; ";
             if (draws[1] >= draws[0])
@@ -2951,7 +2970,7 @@ std::string textIsDrawnWithImages()
     for (unsigned int seed = 0; seed < 6; ++seed)
     {
         ssize_t draws[2] = {0};
-        const auto difference = compareMerging([&] { return create(seed); }, draws);
+        const auto difference = compareMerging([&] { return create(seed); }, draws, "textWithImages_" + std::to_string(seed));
         if (!difference.empty())
             return "seed " + std::to_string(seed) + ": " + difference;
         if (draws[1] >= draws[0])

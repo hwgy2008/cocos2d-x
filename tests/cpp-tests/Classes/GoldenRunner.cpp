@@ -1305,7 +1305,10 @@ private:
     {
         if (_filters.empty())
             return true;
-        return std::any_of(_filters.begin(), _filters.end(), [&](const std::string& f) { return name.find(f) != std::string::npos; });
+        // Isolated checks use an exact name. Keep substring matching for interactive runs.
+        return std::any_of(_filters.begin(), _filters.end(), [&](const std::string& f) {
+            return f.front() == '=' ? f.compare(1, std::string::npos, name) == 0 : name.find(f) != std::string::npos;
+        });
     }
 
     void capture(int index, const std::string& name)
