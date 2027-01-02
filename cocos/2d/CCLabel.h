@@ -713,6 +713,9 @@ protected:
         CustomCommand textCommand;
         CustomCommand outLineCommand;
         CustomCommand shadowCommand;
+#ifdef CC_USE_METAL
+        backend::UniformLocation modelViewLocation;
+#endif
 
         std::array<CustomCommand*, 3> getCommandArray();
     };

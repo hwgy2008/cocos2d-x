@@ -787,6 +787,13 @@ void Label::updateBatchCommand(Label::BatchCommand &batch)
 {
     CCASSERT(_programState, "programState should be set!");
 
+#ifdef CC_USE_METAL
+    const auto type = _programState->getProgram()->getProgramType();
+    if (type == backend::ProgramType::LABEL_NORMAL || type == backend::ProgramType::LABLE_OUTLINE)
+        batch.modelViewLocation = _programState->getUniformLocation("u_labelModelView");
+    else
+        batch.modelViewLocation.reset();
+#endif
     auto& pipelineDescriptor = batch.textCommand.getPipelineDescriptor();
     CC_SAFE_RELEASE_NULL(pipelineDescriptor.programState);
     pipelineDescriptor.programState = _programState->clone();
@@ -1837,13 +1844,6 @@ void Label::updateEffectUniforms(BatchCommand &batch, TextureAtlas* textureAtlas
 {
     updateBuffer(textureAtlas, batch);
 
-    auto & matrixProjection = Director::getInstance()->getMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
-
-    if (_shadowEnabled) {
-        auto shadowMatrix = matrixProjection * _shadowTransform;
-        batch.shadowCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, shadowMatrix.m, sizeof(shadowMatrix.m));
-    }
-
     if(_currentLabelType == LabelType::TTF)
     {
         switch (_currLabelEffect) {
@@ -1983,7 +1983,6 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
             if (drawBatchedText(renderer, transform))
                 return;
 
-            cocos2d::Mat4 matrixMVP = matrixProjection * transform;
             if (_batchCommands.size() != _batchNodes.size())
             {
                 _batchCommands.resize(_batchNodes.size());
@@ -1995,6 +1994,17 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
 
             updateBlendState();
 
+            // Keep the glyphs in their local vertex buffer even when the label moves.
+            // All pages use the same program. Its optional model matrix is zero for legacy callers.
+            const auto matrixFor = [&](const Mat4& modelView) {
+#ifdef CC_USE_METAL
+                if (!_batchCommands.empty() && _batchCommands.front().modelViewLocation && modelView.m[15] != 0.0f)
+                    return matrixProjection;
+#endif
+                return matrixProjection * modelView;
+            };
+            const auto matrixMVP = matrixFor(transform);
+            const auto shadowMatrix = _shadowEnabled ? matrixFor(_shadowTransform) : Mat4::IDENTITY;
             auto nextBatch = _batchCommands.begin();
             for (auto&& batchNode : _batchNodes)
             {
@@ -2010,6 +2020,16 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
                     if (!isDrawn(batch, command))
                         continue;
                     auto *programState = command->getPipelineDescriptor().programState;
+                    const bool shadow = command == &batch.shadowCommand;
+                    const auto& matrix = shadow ? shadowMatrix : matrixMVP;
+                    programState->setUniform(_mvpMatrixLocation, matrix.m, sizeof(matrix.m));
+#ifdef CC_USE_METAL
+                    if (batch.modelViewLocation)
+                    {
+                        const auto& modelView = shadow ? _shadowTransform : transform;
+                        programState->setUniform(batch.modelViewLocation, modelView.m, sizeof(modelView.m));
+                    }
+#endif
                     Vec4 textColor(_textColorF.r, _textColorF.g, _textColorF.b, _textColorF.a);
                     programState->setUniform(_textColorLocation, &textColor, sizeof(Vec4));
                     programState->setTexture(_textureLocation, 0, textureAtlas->getTexture()->getBackendTexture());
@@ -2019,9 +2039,6 @@ void Label::draw(Renderer *renderer, const Mat4 &transform, uint32_t flags)
                         programState->setTexture(_alphaTextureLocation, 1, alphaTexture->getBackendTexture());
                     }
                 }
-                batch.textCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, matrixMVP.m, sizeof(matrixMVP.m));
-                if (isDrawn(batch, &batch.outLineCommand))
-                    batch.outLineCommand.getPipelineDescriptor().programState->setUniform(_mvpMatrixLocation, matrixMVP.m, sizeof(matrixMVP.m));
                 updateEffectUniforms(batch, textureAtlas, renderer, transform);
             }
         }

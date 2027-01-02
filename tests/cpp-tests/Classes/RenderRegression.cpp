@@ -4172,6 +4172,36 @@ RefPtr<Texture2D> createPlainTexture(const Color3B& color)
     return texture;
 }
 
+#ifdef CC_USE_METAL
+// A user of the built-in shader outside Label supplies only the original MVP.
+std::string labelProgramsAcceptMVP()
+{
+    const auto texture = createPlainTexture(Color3B::WHITE);
+    auto root = Node::create();
+    int offset = -40;
+    for (const auto type : {backend::ProgramType::LABEL_NORMAL, backend::ProgramType::LABLE_OUTLINE})
+    {
+        auto sprite = Sprite::createWithTexture(texture);
+        auto state = new backend::ProgramState(backend::Program::getBuiltinProgram(type));
+        const Vec4 color = offset < 0 ? Vec4(1, 0, 0, 1) : Vec4(0, 1, 0, 1);
+        state->setUniform(state->getUniformLocation(backend::Uniform::TEXT_COLOR), &color, sizeof(color));
+        sprite->setProgramState(state);
+        state->release();
+        sprite->setPosition(center() + Vec2(offset, 0));
+        sprite->setScale(8);
+        root->addChild(sprite);
+        offset += 80;
+    }
+    show(root);
+    GoldenRunner::runFrames(1);
+    const auto picture = takePicture();
+    auto result = checkColor(picture, center() + Vec2(-40, 0), Color3B::RED, "label program");
+    if (result.empty())
+        result = checkColor(picture, center() + Vec2(40, 0), Color3B::GREEN, "outline program");
+    return result;
+}
+#endif
+
 /** A trail is seen from both sides, also if it belongs to a model. The models around it are still seen from one. */
 std::string trailsHaveTwoSides()
 {
@@ -5380,6 +5410,7 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
                  const Size size(512, 256);
                  return glyphsMergeExactly(&size);
              }},
+            {"LabelProgramsAcceptMVP", labelProgramsAcceptMVP},
 #endif
             {"TextIsBlendedExactly", textIsBlendedExactly},
             {"DrawCallsAreSaved", drawCallsAreSaved},

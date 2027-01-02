@@ -46,6 +46,35 @@ CC_BACKEND_BEGIN
 
 namespace
 {
+    const char* labelVertexShader()
+    {
+#ifdef CC_USE_METAL
+        // The batcher transforms the glyph first, then projects it. Folding the matrices
+        // together changes the interpolation of texture coordinates under perspective.
+        // ProgramState zeroes unset uniforms. An app supplying only its MVP keeps that path.
+        return R"(
+attribute vec4 a_position;
+attribute vec2 a_texCoord;
+attribute vec4 a_color;
+uniform mat4 u_MVPMatrix;
+uniform mat4 u_labelModelView;
+varying vec4 v_fragmentColor;
+varying vec2 v_texCoord;
+void main()
+{
+    vec4 position = a_position;
+    if (u_labelModelView[3].w != 0.0)
+        position = u_labelModelView * position;
+    gl_Position = u_MVPMatrix * position;
+    v_fragmentColor = a_color;
+    v_texCoord = a_texCoord;
+}
+)";
+#else
+        return positionTextureColor_vert;
+#endif
+    }
+
     std::string getShaderMacrosForLight()
     {
         char def[256];
@@ -144,10 +173,10 @@ void ProgramCache::addProgram(ProgramType type)
             program = backend::Device::getInstance()->newProgram(positionTextureColor_vert, label_distanceNormal_frag);
             break;
         case ProgramType::LABEL_NORMAL:
-            program = backend::Device::getInstance()->newProgram(positionTextureColor_vert, label_normal_frag);
+            program = backend::Device::getInstance()->newProgram(labelVertexShader(), label_normal_frag);
             break;
         case ProgramType::LABLE_OUTLINE:
-            program = backend::Device::getInstance()->newProgram(positionTextureColor_vert, labelOutline_frag);
+            program = backend::Device::getInstance()->newProgram(labelVertexShader(), labelOutline_frag);
             break;
         case ProgramType::LABLE_DISTANCEFIELD_GLOW:
             program = backend::Device::getInstance()->newProgram(positionTextureColor_vert, labelDistanceFieldGlow_frag);
