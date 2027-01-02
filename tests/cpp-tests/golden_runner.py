@@ -61,8 +61,8 @@ def run_shard(exe, out, shard, shards, args):
         start = index + 1
 
 
-def check_native_sampling(exe):
-    """Run each native control in a separate process after a vertex-sampling failure."""
+def check_native_sampling(exe, vertex_failed):
+    """Check the translated vertex output independently of the engine's precision conversion."""
     import itertools, tempfile
     source = pathlib.Path(__file__).resolve().parent / "proj.mac" / "MetalSampling.mm"
     with tempfile.TemporaryDirectory() as scratch:
@@ -80,14 +80,21 @@ def check_native_sampling(exe):
         native = itertools.product(("float", "half"), ("nearest", "linear"), ("vertex", "paired"))
         layouts = itertools.product(("attributes", "translated"), ("xy", "xyzw"), ("direct", "indexed"))
         stages = ((stage, "xy", "indexed") for stage in ("translated-vertex", "translated-fragment"))
-        for options in itertools.chain(native, layouts, stages):
+        match = ("matched", "xy", "indexed")
+        controls = itertools.chain(native, layouts, stages, (match,)) if vertex_failed else (match,)
+        for options in controls:
             print("Metal control:", *options, flush=True)
             try:
                 result = subprocess.run([str(binary), *options], cwd=source.parent, env=dict(os.environ, MTL_DEBUG_LAYER="1"),
                                         timeout=CASE_TIMEOUT)
                 print("  exit", result.returncode, flush=True)
+                if options == match and result.returncode:
+                    return False
             except subprocess.TimeoutExpired:
                 print("  native draw timed out", flush=True)
+                if options == match:
+                    return False
+        return True
 
 
 def validate_metal(exe, out, args):
@@ -135,11 +142,13 @@ def validate_metal(exe, out, args):
                 print(f"  {kind}: {detail}")
             for line in errors[:3] + [line for line in lines if line.startswith("fail ")][:1]:
                 print("  " + line[:240])
-    if vertex_failed and "CC_GOLDEN_THREADS=multi" not in args.env:
+    if "CC_GOLDEN_THREADS=multi" not in args.env:
         try:
-            check_native_sampling(exe)
+            if not check_native_sampling(exe, vertex_failed):
+                failed = True
         except (OSError, subprocess.SubprocessError) as error:
             print("Metal control unavailable:", type(error).__name__, getattr(error, "returncode", None), flush=True)
+            failed = True
     return int(failed)
 
 

@@ -127,7 +127,8 @@ void savePicture(const Picture& picture, const std::string& name)
         return;
     auto image = new Image();
     image->initWithRawData(picture.pixels.data(), picture.pixels.size(), picture.width, picture.height, 8);
-    image->saveToFile(GoldenRunner::option("CC_GOLDEN_OUT", ".") + "/" + name + ".png", true);
+    // Keep the alpha channel: a blend can change coverage without changing any RGB byte.
+    image->saveToFile(GoldenRunner::option("CC_GOLDEN_OUT", ".") + "/" + name + ".png", false);
     image->release();
 }
 
@@ -2835,11 +2836,13 @@ int toleranceOfMerging()
  * Draws nodes with and without merging different textures and compares. That happens in a texture: in a window the shader
  * may also do part of the blending, which rounds once more. textIsBlendedExactly() is about that.
  */
-std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws)[2], const std::string& name = {})
+std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws)[2], const std::string& name = {},
+                           const Size* orthoSize = nullptr)
 {
-    auto renderer = Director::getInstance()->getRenderer();
+    auto director = Director::getInstance();
+    auto renderer = director->getRenderer();
     const int tolerance = toleranceOfMerging();
-    const auto size = Director::getInstance()->getVisibleSize();
+    const auto size = orthoSize ? *orthoSize : director->getVisibleSize();
     Picture pictures[2];
     show(nullptr);
     for (int together = 0; together < 2; ++together)
@@ -2847,10 +2850,24 @@ std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws
         renderer->setMultiTextureBatchingEnabled(together != 0);
         RefPtr<Node> root = create();
         RefPtr<RenderTexture> target = RenderTexture::create(static_cast<int>(size.width), static_cast<int>(size.height), backend::PixelFormat::RGBA8888, backend::PixelFormat::D24S8);
+        if (!target)
+        {
+            renderer->setMultiTextureBatchingEnabled(true);
+            return "could not create the comparison target";
+        }
+        if (orthoSize)
+        {
+            Mat4 projection;
+            Mat4::createOrthographicOffCenter(0, size.width, 0, size.height, -1024, 1024, &projection);
+            director->pushMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION, projection);
+            target->setKeepMatrix(true);
+        }
         const auto before = renderer->getDrawnBatches();
         target->beginWithClear(0.2f, 0.3f, 0.4f, 1, 1, 0);
         root->visit();
         target->end();
+        if (orthoSize)
+            director->popMatrix(MATRIX_STACK_TYPE::MATRIX_STACK_PROJECTION);
         draws[together] = renderer->getDrawnBatches() - before;
         target->newImage([&](Image* image) {
             if (image)
@@ -2893,7 +2910,7 @@ std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws
 }
 
 // Compare each glyph operation independently. An extra layer of text or a sprite can hide a wrong pixel.
-std::string glyphsMergeExactly()
+std::string glyphsMergeExactly(const Size* orthoSize = nullptr)
 {
     std::string problems;
     // A displaced shadow uses the same shader without overlapping the glyphs.
@@ -2903,7 +2920,9 @@ std::string glyphsMergeExactly()
         const char* kind = style == Style::PLAIN ? "plain" : style == Style::OUTLINE ? "outline" : style == Style::SHADOW ? "shadow" : "detached";
         for (const auto color : {Color4B::WHITE, Color4B(40, 200, 90, 128)})
         {
-            const auto name = std::string(kind) + (color == Color4B::WHITE ? "_white" : "_tinted");
+            auto name = std::string(kind) + (color == Color4B::WHITE ? "_white" : "_tinted");
+            if (orthoSize)
+                name += "_ortho_" + std::to_string(static_cast<int>(orthoSize->width)) + "x" + std::to_string(static_cast<int>(orthoSize->height));
             ssize_t draws[2] = {};
             const auto difference = compareMerging([&] {
                 auto root = Node::create();
@@ -2920,7 +2939,7 @@ std::string glyphsMergeExactly()
                     root->addChild(label);
                 }
                 return root;
-            }, draws, name);
+            }, draws, name, orthoSize);
             if (!difference.empty())
                 problems += name + ": " + difference + "; ";
             if (draws[1] >= draws[0])
@@ -5350,7 +5369,18 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
 #endif
 #if HAS_RENDER_THREAD
             {"TextIsDrawnWithImages", textIsDrawnWithImages},
-            {"GlyphsMergeExactly", glyphsMergeExactly},
+            {"GlyphsMergeExactly", [] { return glyphsMergeExactly(); }},
+#ifdef CC_USE_METAL
+            {"GlyphsMergeOrthographic", [] {
+                 const auto size = Director::getInstance()->getVisibleSize();
+                 return glyphsMergeExactly(&size);
+             }},
+            {"GlyphsMergeBinaryScale", [] {
+                 // The same units per pixel, but both projection scales are exact binary fractions.
+                 const Size size(512, 256);
+                 return glyphsMergeExactly(&size);
+             }},
+#endif
             {"TextIsBlendedExactly", textIsBlendedExactly},
             {"DrawCallsAreSaved", drawCallsAreSaved},
             {"GpuObjectsDoNotPileUp", gpuObjectsDoNotPileUp},

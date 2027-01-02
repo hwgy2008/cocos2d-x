@@ -911,16 +911,11 @@ void MTLExecutor::clearIfNeeded(Texture& texture)
 
 namespace {
 
-// The translator can propagate a sampler's half precision all the way to the position output.
-// Widen the generated types and their constructors together. Changing just the declaration leaves
-// an illegal half4 assignment. Never change a reflected uniform's storage or a user's identifiers.
-std::string fullPrecisionSource(std::string_view code)
+// Match Metal types, including constructors, without changing identifiers containing "half".
+size_t findHalfType(std::string_view code, size_t start)
 {
-    std::string result;
-    result.reserve(code.size());
     constexpr std::string_view identifiers = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
-    size_t begin = 0;
-    for (auto pos = code.find("half"); pos != code.npos; pos = code.find("half", pos + 4))
+    for (auto pos = code.find("half", start); pos != code.npos; pos = code.find("half", pos + 4))
     {
         if (pos && identifiers.find(code[pos - 1]) != identifiers.npos)
             continue;
@@ -930,6 +925,29 @@ std::string fullPrecisionSource(std::string_view code)
         if (!dimensions.empty() && !(dimensions.size() == 1 && dimension(dimensions[0]))
             && !(dimensions.size() == 3 && dimension(dimensions[0]) && dimensions[1] == 'x' && dimension(dimensions[2])))
             continue;
+        return pos;
+    }
+    return code.npos;
+}
+
+bool hasHalfVertexOutput(std::string_view code)
+{
+    const auto begin = code.find("struct xlatMtlShaderOutput1 {");
+    if (begin == code.npos)
+        return false;
+    const auto end = code.find("};", begin);
+    return end != code.npos && findHalfType(code.substr(begin, end - begin), 0) != code.npos;
+}
+
+// Widen the generated types and their constructors together. Changing just the declaration
+// leaves illegal half4 assignments. Never change a reflected uniform's storage.
+std::string fullPrecisionSource(std::string_view code)
+{
+    std::string result;
+    result.reserve(code.size());
+    size_t begin = 0;
+    for (auto pos = findHalfType(code, 0); pos != code.npos; pos = findHalfType(code, begin))
+    {
         result.append(code.substr(begin, pos - begin));
         result.append("float");
         begin = pos + 4;
@@ -1036,9 +1054,14 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     const char* generated = glslopt_get_output(translated);
     std::string promoted;
     const bool halfPosition = vertex && std::strstr(generated, "half4 gl_Position [[position]]");
+    // Each stage is translated independently. A sample can narrow a default highp varying
+    // to half in the vertex stage while its fragment input stays float. Some drivers accept
+    // that pipeline and hang at draw time. Respect explicit precision in custom shaders.
+    const char* original = vertex && hasHalfVertexOutput(generated) ? glslopt_get_raw_output(translated) : nullptr;
+    const bool inferredHalf = original && !hasHalfVertexOutput(original);
     // Shader variants can prepend feature defines to the same precision declaration.
     const bool highpColor = !vertex && source.find(CC_PRECISION_STATEMENT("highp")) != std::string::npos;
-    if (!hasNarrowUniform && (halfPosition || highpColor))
+    if (!hasNarrowUniform && (halfPosition || inferredHalf || highpColor))
     {
         promoted = fullPrecisionSource(generated);
         generated = promoted.c_str();

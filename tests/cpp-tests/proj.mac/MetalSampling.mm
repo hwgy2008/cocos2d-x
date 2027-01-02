@@ -17,7 +17,7 @@ using namespace metal;
 struct Output
 {
     float4 position [[position]];
-    float4 v_color;
+    Varying v_color;
 };
 #ifdef ATTRIBUTES
 struct Input
@@ -38,7 +38,7 @@ vertex Output vs(uint i [[vertex_id]], texture2d<Texel> tex [[texture(0)]], samp
     Output out;
     out.position = float4(uv * 4.0 - 1.0, 0.0, 1.0);
 #endif
-    out.v_color = float4(tex.sample(smp, uv, level(0.0)));
+    out.v_color = Varying(tex.sample(smp, uv, level(0.0)));
     return out;
 }
 #ifdef PAIRED
@@ -49,7 +49,7 @@ fragment float4 fs(Output in [[stage_in]], texture2d<float> tex [[texture(0)]], 
 #else
 fragment float4 fs(Output in [[stage_in]])
 {
-    return in.v_color;
+    return float4(in.v_color);
 }
 #endif
 )";
@@ -64,7 +64,7 @@ id<MTLLibrary> compile(id<MTLDevice> device, const std::string& source)
 }
 
 // Use only the regression's own inputs. Verify the layout against reflection before binding it.
-id<MTLFunction> translatedFunction(id<MTLDevice> device, glslopt_ctx* context, bool vertex, int& position)
+id<MTLFunction> translatedFunction(id<MTLDevice> device, glslopt_ctx* context, bool vertex, int& position, bool& halfOutput)
 {
     std::ifstream file(vertex ? "../Resources/Shaders/regression_VertexTexture.vert" : "../Resources/Shaders/regression_VertexTexture.frag");
     std::string source = vertex ? "" : "#define METAL\n";
@@ -76,6 +76,10 @@ id<MTLFunction> translatedFunction(id<MTLDevice> device, glslopt_ctx* context, b
     if (shader && glslopt_get_status(shader))
     {
         const char* code = glslopt_get_output(shader);
+        const char* original = glslopt_get_raw_output(shader);
+        const bool halfColor = std::strstr(code, "half4 v_color") != nullptr;
+        if (vertex)
+            halfOutput = halfColor;
         const int inputs = glslopt_shader_get_input_count(shader);
         const int bytes = glslopt_shader_get_uniform_total_size(shader);
         const int textures = glslopt_shader_get_texture_count(shader);
@@ -96,9 +100,9 @@ id<MTLFunction> translatedFunction(id<MTLDevice> device, glslopt_ctx* context, b
                     uv = location;
             }
         }
-        std::printf("Metal control: %s inputs=%d uniforms=%d textures=%d slot=%d position=%d uv=%d halfColor=%d halfSampler=%d\n",
-                    vertex ? "vertex" : "fragment", inputs, bytes, textures, slot, position, uv,
-                    std::strstr(code, "half4 v_color") != nullptr, std::strstr(code, "texture2d<half>") != nullptr);
+        std::printf("Metal control: %s inputs=%d uniforms=%d textures=%d slot=%d position=%d uv=%d halfColor=%d rawFloatColor=%d floatColor=%d\n",
+                    vertex ? "vertex" : "fragment", inputs, bytes, textures, slot, position, uv, halfColor,
+                    original && std::strstr(original, "float4 v_color"), std::strstr(code, "float4 v_color") != nullptr);
         if (!vertex || (bytes == 64 && slot == 0 && (position == 0 || position == 1) && uv == 1 - position))
             function = [compile(device, code) newFunctionWithName:vertex ? @"xlatMtlMain1" : @"xlatMtlMain2"];
     }
@@ -111,7 +115,8 @@ int testVertexSampling(const std::string& variant, const std::string& input, con
 {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    const bool translateVertex = variant == "translated" || variant == "translated-vertex";
+    const bool matchOutput = variant == "matched";
+    const bool translateVertex = variant == "translated" || variant == "translated-vertex" || matchOutput;
     const bool translateFragment = variant == "translated" || variant == "translated-fragment";
     const bool attributes = translateVertex || translateFragment || variant == "attributes";
     const bool paired = drawMode == "paired";
@@ -119,6 +124,7 @@ int testVertexSampling(const std::string& variant, const std::string& input, con
     const bool xy = input == "xy";
     auto pipeline = [MTLRenderPipelineDescriptor new];
     int position = 0;
+    bool halfOutput = false;
     if (translateVertex || translateFragment)
     {
         auto context = glslopt_initialize(kGlslTargetMetal);
@@ -130,15 +136,17 @@ int testVertexSampling(const std::string& variant, const std::string& input, con
         if (translateVertex)
         {
             position = -1;
-            pipeline.vertexFunction = translatedFunction(device, context, true, position);
+            pipeline.vertexFunction = translatedFunction(device, context, true, position, halfOutput);
         }
         if (translateFragment)
-            pipeline.fragmentFunction = translatedFunction(device, context, false, position);
+            pipeline.fragmentFunction = translatedFunction(device, context, false, position, halfOutput);
         glslopt_cleanup(context);
     }
     if (!translateVertex || !translateFragment)
     {
         std::string source = variant == "half" ? "#define Texel half\n" : "#define Texel float\n";
+        // Only the receiving field changes. Keep the translated producer and the sampled data intact.
+        source += matchOutput && halfOutput ? "#define Varying half4\n" : "#define Varying float4\n";
         if (paired)
             source += "#define PAIRED\n";
         if (attributes)
