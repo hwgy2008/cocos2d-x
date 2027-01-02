@@ -88,7 +88,7 @@ struct MTLTextureResource : CommonTexture
     bool hasLevels = false;      ///< The object has smaller levels.
     bool clearBeforeUse = false; ///< Filled with zeros by the first pass or before the first read.
     uint64_t lastUse = 0;        ///< Serial of the last frame whose commands refer to it.
-    uint64_t lastUpload = 0;     ///< Serial of the last frame that wrote it before all of its commands.
+    uint64_t lastUpload = 0;     ///< Last GPU write by a blit, including a write between draws.
 
     bool isRenderTarget() const { return usage == TextureUsage::RENDER_TARGET; }
     bool hasAttachmentStorage() const { return object && (object.get().usage & MTLTextureUsageRenderTarget); }

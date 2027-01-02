@@ -382,6 +382,16 @@ struct MTLExecutor::GpuProgress
     std::mutex mutex;
     std::string error;
 
+    void recordError(id<MTLCommandBuffer> finished, uint64_t serial, const char* kind)
+    {
+        if (finished.status != MTLCommandBufferStatusError)
+            return;
+        const char* text = finished.error.localizedDescription.UTF8String;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (error.empty())
+            error = kind + std::to_string(serial) + ": " + (text ? text : "unknown reason");
+    }
+
     // Completion handlers and synchronous readbacks can publish the same serial in either order.
     void complete(uint64_t serial)
     {
@@ -556,23 +566,21 @@ void MTLExecutor::commit()
         return;
 
     id<MTLCommandBuffer> frame = commandBuffer(); // also when there are only uploads: its completion tells they are done
+    auto progress = _progress;
+    const auto serial = _serial;
     if (_uploadBuffer)
     {
+        // Uploads can fail independently. Only the frame releases the shared submission's resources.
+        [_uploadBuffer.get() addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+          progress->recordError(finished, serial, "upload buffer ");
+        }];
         [_uploadBuffer.get() commit];
         _uploadBuffer = {};
     }
     _uploadBytes = 0;
 
-    auto progress = _progress;
-    const auto serial = _serial;
     [frame addCompletedHandler:^(id<MTLCommandBuffer> finished) {
-      if (finished.status == MTLCommandBufferStatusError)
-      {
-          std::lock_guard<std::mutex> lock(progress->mutex);
-          const char* text = finished.error.localizedDescription.UTF8String;
-          if (progress->error.empty())
-              progress->error = "command buffer " + std::to_string(serial) + ": " + (text ? text : "unknown reason");
-      }
+      progress->recordError(finished, serial, "command buffer ");
       progress->complete(serial);
       dispatch_semaphore_signal(progress->freeFrames);
     }];
@@ -767,9 +775,7 @@ bool MTLExecutor::expandTexture(Texture& texture, bool mipmapped, bool target)
 
 void MTLExecutor::markWritten(Texture& texture)
 {
-    // blitEncoder() put the write into this frame's commands if they use the texture already, otherwise before them.
-    if (texture.lastUse != _serial)
-        texture.lastUpload = _serial;
+    texture.lastUpload = _serial;
 }
 
 void MTLExecutor::writeTexture(Texture& texture, const UploadTextureCommand& command, const void* data)
@@ -782,7 +788,11 @@ void MTLExecutor::writeTexture(Texture& texture, const UploadTextureCommand& com
     const NSUInteger imageBytes = layout.rowBytes ? layout.rowBytes * layout.rows : command.size;
     id<MTLTexture> object = texture.object.get();
 
-    if (!isInUse(std::max(texture.lastUse, texture.lastUpload)) && object.storageMode != MTLStorageModePrivate)
+    // Once a blit writes a texture, a separate CPU copy may be stale even after the GPU finishes.
+    // Keep subsequent writes on the GPU unless both processors share the same storage.
+    const auto storage = object.storageMode;
+    if (storage != MTLStorageModePrivate && (!texture.lastUpload || storage == MTLStorageModeShared)
+        && !isInUse(std::max(texture.lastUse, texture.lastUpload)))
     {
         // The GPU does not read it, so the CPU can write it directly.
         std::vector<uint8_t> zeros;
@@ -942,9 +952,6 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
         _translator = glslopt_initialize(kGlslTargetMetal);
     // The translator defaults to desktop GLSL 1.10, which has no gl_PointCoord.
     std::string text = source;
-    // Vertex sampling has no screen-space derivatives. Select the base level explicitly.
-    if (vertex && source.find("#version") == std::string::npos && source.find("texture2D") != std::string::npos)
-        text.insert(0, "#define texture2D(s,uv) texture2DLod(s,uv,0.0)\n");
     if (!vertex)
     {
         const auto version = text.find("#version");
@@ -1029,7 +1036,8 @@ MTLExecutor::ShaderStageResource& MTLExecutor::shaderFor(ShaderStage stage, cons
     const char* generated = glslopt_get_output(translated);
     std::string promoted;
     const bool halfPosition = vertex && std::strstr(generated, "half4 gl_Position [[position]]");
-    const bool highpColor = !vertex && source.starts_with(CC_PRECISION_STATEMENT("highp"));
+    // Shader variants can prepend feature defines to the same precision declaration.
+    const bool highpColor = !vertex && source.find(CC_PRECISION_STATEMENT("highp")) != std::string::npos;
     if (!hasNarrowUniform && (halfPosition || highpColor))
     {
         promoted = fullPrecisionSource(generated);

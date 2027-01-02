@@ -61,10 +61,33 @@ def run_shard(exe, out, shard, shards, args):
         start = index + 1
 
 
+def check_native_sampling(exe):
+    """Run each native control in a separate process after a vertex-sampling failure."""
+    import itertools, tempfile
+    source = pathlib.Path(__file__).resolve().parent / "proj.mac" / "MetalSampling.mm"
+    with tempfile.TemporaryDirectory() as scratch:
+        binary = pathlib.Path(scratch) / "sampling"
+        # Use the same architecture as the app even when the host can run both.
+        arch = subprocess.check_output(["xcrun", "lipo", "-archs", str(exe)], stderr=subprocess.PIPE,
+                                       text=True, timeout=CASE_TIMEOUT).split()
+        target = ["-arch", arch[0]] if len(arch) == 1 else []
+        subprocess.run(["xcrun", "clang++", *target, "-std=c++17", "-fobjc-arc", "-framework", "Foundation",
+                        "-framework", "Metal", source.name, "-o", str(binary)], cwd=source.parent, check=True, timeout=CASE_TIMEOUT)
+        for options in itertools.product(("float", "half"), ("nearest", "linear"), ("vertex", "paired")):
+            print("Metal control:", *options, flush=True)
+            try:
+                result = subprocess.run([str(binary), *options], env=dict(os.environ, MTL_DEBUG_LAYER="1"), timeout=CASE_TIMEOUT)
+                print("  exit", result.returncode, flush=True)
+            except subprocess.TimeoutExpired:
+                print("  native draw timed out", flush=True)
+
+
 def validate_metal(exe, out, args):
     """Isolate GPU faults: the OS may reject all later command buffers of a process after a hang."""
     failed = False
+    vertex_failed = False
     for case in ("VertexTextureOnly", "VertexTextureWithUpdates", "VertexTextureWithFragmentReader",
+                 "VertexTextureNearest", "VertexTexturePaired", "VertexTexturePairedNearest",
                  "VertexShadersCanReadTextures", "PropertyProgressTimer", "MissingInputsHaveDefaults",
                  "SpineColorsAreComputedExactly", "PointsHaveCoordinates", "RuleNothingWrong"):
         directory = out / ("validation_" + case)
@@ -75,23 +98,36 @@ def validate_metal(exe, out, args):
         probe = argparse.Namespace(**vars(args))
         probe.filter = "Regression/" + case
         probe.env = [*args.env, "MTL_DEBUG_LAYER=1"]
-        if case.startswith("Vertex") or case == "SpineColorsAreComputedExactly":
+        check_shader = case.startswith("Vertex") or case == "SpineColorsAreComputedExactly"
+        if check_shader:
             probe.env.append("MTL_SHADER_VALIDATION=1")
         crashes = run_shard(exe, directory, 0, 1, probe)
         lines = result.read_text(encoding="utf-8", errors="replace").splitlines() if result.exists() else []
         errors = (directory / "errors_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
         messages = (directory / "log_0.txt").read_text(encoding="utf-8", errors="replace").splitlines()
-        errors = [line for line in errors if "failed assertion" in line or "validation error" in line.lower()]
-        errors.extend(line for line in messages if "render error:" in line)
+        diagnostics = errors + messages
+        markers = ("failed assertion", "assertion failed", "validation error", "gpu hang")
+        errors = [line for line in diagnostics if any(text in line.lower() for text in markers)]
+        if not any("Metal API Validation Enabled" in line for line in diagnostics):
+            errors.append("Metal API validation was not confirmed")
+        if check_shader and not any("Metal GPU Validation Enabled" in line for line in diagnostics):
+            errors.append("Metal shader validation was not confirmed")
+        errors.extend(line for line in messages if "render error:" in line and line not in errors)
         passed = [line for line in lines if line.startswith("pass ") and line.endswith(" " + probe.filter)]
         ok = len(passed) == 1 and lines[-1] == "end" and not crashes and not errors
         print(f"Metal validation {case}: {'passed' if ok else 'failed'}", flush=True)
         if not ok:
             failed = True
+            vertex_failed |= case.startswith("Vertex")
             for kind, detail in crashes:
                 print(f"  {kind}: {detail}")
             for line in errors[:3] + [line for line in lines if line.startswith("fail ")][:1]:
                 print("  " + line[:240])
+    if vertex_failed and "CC_GOLDEN_THREADS=multi" not in args.env:
+        try:
+            check_native_sampling(exe)
+        except (OSError, subprocess.SubprocessError) as error:
+            print("Metal control unavailable:", type(error).__name__, getattr(error, "returncode", None), flush=True)
     return int(failed)
 
 

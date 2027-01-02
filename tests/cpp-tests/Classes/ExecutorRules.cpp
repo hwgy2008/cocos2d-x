@@ -698,6 +698,19 @@ const std::vector<Rule>& rules()
              p.draw(p.plain, {{"u_texture", texture}}).vertexBuffer = buffer; }); }},
 
         // ---- changes of textures
+        {"PreservePartialUploads", "0,255,0,255 0,255,0,255 0,0,255,255 255,0,0,255", [](Probe& p) {
+             // Write while the draw still needs the old content, then again after a synchronous read.
+             const auto texture = p.createTexture(RED);
+             p.beginPass(p.target);
+             p.draw(p.plain, {{"u_texture", texture}});
+             p.fill(texture, GREEN, 1, 1).wholeLevel = 0;
+             const auto first = p.pixel(texture, 0, 0);
+             auto& update = p.fill(texture, BLUE, 1, 1);
+             update.wholeLevel = 0;
+             update.x = 1;
+             const auto kept = p.pixel(texture, 0, 0);
+             const auto added = p.pixel(texture, 1, 0);
+             return first + " " + kept + " " + added + " " + p.pixel(texture, 2, 0); }},
         {"UploadOutside", "255,0,0,255 | texture update of 4x4 at 2,0 does not fit into level 0 of a texture of 4x4", [](Probe& p) { return drawInto(p, [&] {
              auto& update = p.fill(p.red, GREEN);
              update.x = 2;

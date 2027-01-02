@@ -2867,7 +2867,48 @@ std::string compareMerging(const std::function<Node*()>& create, ssize_t (&draws
         most = std::max(most, std::abs(pixels[0][i] - pixels[1][i]));
         different += i % 4 == 0 && memcmp(&pixels[0][i], &pixels[1][i], 4) != 0;
     }
-    return most > tolerance ? std::to_string(different) + " pixels differ by up to " + std::to_string(most) : "";
+    if (most <= tolerance)
+        return "";
+    const auto first = std::mismatch(pixels[0].begin(), pixels[0].end(), pixels[1].begin()).first - pixels[0].begin();
+    return std::to_string(different) + " pixels differ by up to " + std::to_string(most)
+        + ", first difference at pixel " + std::to_string(first / 4) + " channel " + "RGBA"[first % 4]
+        + ": separate " + std::to_string(pixels[0][first]) + ", merged " + std::to_string(pixels[1][first]);
+}
+
+// Compare each glyph operation independently. An extra layer of text or a sprite can hide a wrong pixel.
+std::string glyphsMergeExactly()
+{
+    std::string problems;
+    for (const auto effect : {LabelEffect::NORMAL, LabelEffect::OUTLINE, LabelEffect::SHADOW})
+    {
+        for (const auto color : {Color4B::WHITE, Color4B(40, 200, 90, 128)})
+        {
+            ssize_t draws[2] = {};
+            const auto difference = compareMerging([&] {
+                auto root = Node::create();
+                for (int i = 0; i < 3; ++i)
+                {
+                    auto label = Label::createWithTTF("Abc 123", "fonts/arial.ttf", 14.0f + i * 6);
+                    label->setAnchorPoint(Vec2::ZERO);
+                    label->setPosition(10.0f, 10.0f + i * 50);
+                    label->setTextColor(color);
+                    if (effect == LabelEffect::OUTLINE)
+                        label->enableOutline(Color4B::RED, 2);
+                    if (effect == LabelEffect::SHADOW)
+                        label->enableShadow(Color4B::BLACK, Size(2, -2));
+                    root->addChild(label);
+                }
+                return root;
+            }, draws);
+            const char* kind = effect == LabelEffect::NORMAL ? "plain" : effect == LabelEffect::OUTLINE ? "outline" : "shadow";
+            const auto name = std::string(kind) + (color == Color4B::WHITE ? " white" : " tinted");
+            if (!difference.empty())
+                problems += name + ": " + difference + "; ";
+            if (draws[1] >= draws[0])
+                problems += name + ": no merge, draws " + std::to_string(draws[0]) + " to " + std::to_string(draws[1]) + "; ";
+        }
+    }
+    return problems;
 }
 
 std::string textIsDrawnWithImages()
@@ -3689,10 +3730,14 @@ public:
     static CustomShape* create(const std::string& vertexFile, const std::string& fragmentFile)
     {
         auto files = FileUtils::getInstance();
+        return createWithSource(files->getStringFromFile("Shaders/" + vertexFile), files->getStringFromFile("Shaders/" + fragmentFile));
+    }
+    static CustomShape* createWithSource(const std::string& vertex, const std::string& fragment)
+    {
         auto node = new CustomShape();
         node->init();
         node->autorelease();
-        auto program = backend::Device::getInstance()->newProgram(files->getStringFromFile("Shaders/" + vertexFile), files->getStringFromFile("Shaders/" + fragmentFile));
+        auto program = backend::Device::getInstance()->newProgram(vertex, fragment);
         node->state.weakAssign(new backend::ProgramState(program));
         CC_SAFE_RELEASE(program);
         node->command.getPipelineDescriptor().programState = node->state;
@@ -4037,13 +4082,23 @@ std::string boxesAndSpheresAreDrawn()
     return problems + checkParticles("image", PUParticle3DQuadRender::create());
 }
 
-CustomShape* createSquare(const std::string& shaders, Texture2D* texture)
+CustomShape* createSquare(const std::string& shaders, Texture2D* texture, bool paired = false)
 {
     struct Vertex
     {
         Vec2 position, texCoord;
     };
-    auto square = CustomShape::create(shaders + ".vert", shaders + ".frag");
+    // A second sprite uses a different pipeline. Here both stages must read the same texture in one draw.
+    static const char* pairedFragment = R"(
+#ifdef GL_ES
+precision mediump float;
+#endif
+varying vec4 v_color;
+uniform sampler2D u_texture;
+void main() { gl_FragColor = vec4(v_color.rg, texture2D(u_texture, vec2(0.5)).b, v_color.a); }
+)";
+    auto square = paired ? CustomShape::createWithSource(FileUtils::getInstance()->getStringFromFile("Shaders/" + shaders + ".vert"), pairedFragment)
+                         : CustomShape::create(shaders + ".vert", shaders + ".frag");
     auto layout = square->state->getVertexLayout();
     layout->setAttribute("a_position", square->state->getAttributeLocation("a_position"), backend::VertexFormat::FLOAT2, 0, false);
     layout->setAttribute("a_texCoord", square->state->getAttributeLocation("a_texCoord"), backend::VertexFormat::FLOAT2, sizeof(Vec2), false);
@@ -4291,13 +4346,17 @@ std::string missingInputsHaveDefaults()
     return checkColor(takePicture(), center(), color, "the square");
 }
 
-std::string checkVertexTexture(bool fragmentReader, bool updates)
+enum class FragmentReader { NONE, SPRITE, SAME_DRAW };
+
+std::string checkVertexTexture(FragmentReader reader, bool updates, bool nearest = false)
 {
     // Distinguish sampling in a vertex shader from hazards introduced by a second reader or an upload.
     const Color3B colors[] = {Color3B(250, 120, 20), Color3B(20, 130, 240)};
     const auto texture = createPlainTexture(colors[0]);
+    if (nearest)
+        texture->setAliasTexParameters();
     auto root = Node::create();
-    if (fragmentReader)
+    if (reader == FragmentReader::SPRITE)
     {
         auto sprite = Sprite::createWithTexture(texture);
         sprite->setScale(10);
@@ -4306,7 +4365,7 @@ std::string checkVertexTexture(bool fragmentReader, bool updates)
     }
     show(root);
     GoldenRunner::runFrames(2);
-    root->addChild(createSquare("regression_VertexTexture", texture));
+    root->addChild(createSquare("regression_VertexTexture", texture, reader == FragmentReader::SAME_DRAW));
     for (const auto& color : colors)
     {
         if (updates)
@@ -4319,7 +4378,7 @@ std::string checkVertexTexture(bool fragmentReader, bool updates)
         GoldenRunner::runFrames(1);
         const auto picture = takePicture();
         auto problem = checkColor(picture, center(), color, "the square");
-        if (problem.empty() && fragmentReader)
+        if (problem.empty() && reader == FragmentReader::SPRITE)
             problem = checkColor(picture, center() + Vec2(150, 0), color, "the sprite");
         if (!problem.empty() || !updates)
             return problem;
@@ -5254,10 +5313,15 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
                  return problem;
              }},
             {"MissingInputsHaveDefaults", missingInputsHaveDefaults},
-            {"VertexShadersCanReadTextures", [] { return checkVertexTexture(true, true); }},
-            {"VertexTextureOnly", [] { return checkVertexTexture(false, false); }},
-            {"VertexTextureWithUpdates", [] { return checkVertexTexture(false, true); }},
-            {"VertexTextureWithFragmentReader", [] { return checkVertexTexture(true, false); }},
+            {"VertexShadersCanReadTextures", [] { return checkVertexTexture(FragmentReader::SPRITE, true); }},
+            {"VertexTextureOnly", [] { return checkVertexTexture(FragmentReader::NONE, false); }},
+            {"VertexTextureWithUpdates", [] { return checkVertexTexture(FragmentReader::NONE, true); }},
+            {"VertexTextureWithFragmentReader", [] { return checkVertexTexture(FragmentReader::SPRITE, false); }},
+#ifdef CC_USE_METAL
+            {"VertexTextureNearest", [] { return checkVertexTexture(FragmentReader::NONE, false, true); }},
+            {"VertexTexturePaired", [] { return checkVertexTexture(FragmentReader::SAME_DRAW, false); }},
+            {"VertexTexturePairedNearest", [] { return checkVertexTexture(FragmentReader::SAME_DRAW, false, true); }},
+#endif
             {"MistakesStayHarmless", mistakesStayHarmless},
 #if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32
             {"WindowCanChangeAtAnyTime", windowCanChangeAtAnyTime},
@@ -5267,6 +5331,7 @@ const std::vector<RenderRegression::Case>& RenderRegression::cases()
 #endif
 #if HAS_RENDER_THREAD
             {"TextIsDrawnWithImages", textIsDrawnWithImages},
+            {"GlyphsMergeExactly", glyphsMergeExactly},
             {"TextIsBlendedExactly", textIsBlendedExactly},
             {"DrawCallsAreSaved", drawCallsAreSaved},
             {"GpuObjectsDoNotPileUp", gpuObjectsDoNotPileUp},
